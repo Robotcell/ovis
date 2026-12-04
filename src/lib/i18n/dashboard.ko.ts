@@ -2,6 +2,8 @@ export const DASHBOARD_KO: Record<string, string> = {
   "Add {name} to your account": "계정에 {name} 추가",
   "Add this device to {name}": "{name}에 이 기기 추가",
   "Type the number {name} shows on its own screen, then approve there.": "{name} 화면에 나온 숫자를 입력한 뒤 그 PC에서 승인하세요.",
+  "Compare with the number on {name}, then approve on that PC.": "{name} 화면의 숫자와 비교한 뒤 그 PC에서 승인하세요.",
+  "Compare with the number on {name}": "{name} 화면의 숫자와 비교",
   "Ask to join": "참여 요청",
   "A new number is shown on {name} because the previous number changed.": "이전 숫자가 바뀌어 {name} 화면에 새 숫자가 표시됩니다.",
   "Check that this number matches where you approve, then approve.": "승인하는 곳에서 이 숫자와 같은지 확인한 뒤 승인하세요.",

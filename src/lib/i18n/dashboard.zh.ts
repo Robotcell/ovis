@@ -2,6 +2,8 @@ export const DASHBOARD_ZH: Record<string, string> = {
   "Add {name} to your account": "将 {name} 添加到你的账户",
   "Add this device to {name}": "将此设备添加到 {name}",
   "Type the number {name} shows on its own screen, then approve there.": "输入 {name} 自己屏幕上显示的数字，然后在那台电脑上批准。",
+  "Compare with the number on {name}, then approve on that PC.": "与 {name} 屏幕上的数字核对，然后在那台电脑上批准。",
+  "Compare with the number on {name}": "与 {name} 屏幕上的数字核对",
   "Ask to join": "请求加入",
   "A new number is shown on {name} because the previous number changed.": "之前的数字已更改，{name} 上显示了新数字。",
   "Check that this number matches where you approve, then approve.": "请在批准的地方确认数字与这里一致，然后批准。",
