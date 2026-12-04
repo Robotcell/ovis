@@ -21,6 +21,7 @@ import { RELAY_ZH } from "./i18n/relay.zh.ts";
 import { DASHBOARD_ZH } from "./i18n/dashboard.zh.ts";
 import { RUNTIME_MOVE_ZH } from "./i18n/runtime-move.zh.ts";
 import { MEMORY_ZH } from "./i18n/memory.zh.ts";
+import { APP_NAMES_ZH } from "./i18n/app-names.ts";
 
 /**
  * Simplified Chinese for every `t("…")` in src/ that no part in lib/i18n/ holds: keys more than
@@ -120,8 +121,7 @@ const BASE: Record<string, string> = {
   "This account service can't sign in a browser on this PC yet.": "此账户服务暂不支持在这台 PC 的浏览器中登录。",
   "Your sign-in ended. Sign in again to see every PC of your account.": "登录已失效。请重新登录以查看账户中的所有 PC。",
   "The account service could not be reached. The PCs this device is paired with still work.": "无法连接账户服务。已与此设备配对的 PC 仍可正常使用。",
-  "Ovis app ({device})": "Ovis 应用 ({device})",
-  "Ovis Desktop ({device})": "Ovis 桌面版 ({device})",
+  ...APP_NAMES_ZH,
   "The sign-in was refused.": "登录被拒绝。",
   "This sign-in already belongs to another Ovis account. Nothing was changed.": "此登录已属于另一个 Ovis 账户，未做任何更改。",
   "never": "从未",

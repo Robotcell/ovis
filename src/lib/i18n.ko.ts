@@ -21,6 +21,7 @@ import { RELAY_KO } from "./i18n/relay.ko.ts";
 import { DASHBOARD_KO } from "./i18n/dashboard.ko.ts";
 import { RUNTIME_MOVE_KO } from "./i18n/runtime-move.ko.ts";
 import { MEMORY_KO } from "./i18n/memory.ko.ts";
+import { APP_NAMES_KO } from "./i18n/app-names.ts";
 
 /**
  * Korean for every `t("…")` in src/ that no part in lib/i18n/ holds: keys more than one feature
@@ -116,8 +117,7 @@ const BASE: Record<string, string> = {
   "This account service can't sign in a browser on this PC yet.": "이 계정 서비스는 아직 이 PC의 브라우저 로그인을 지원하지 않습니다.",
   "Your sign-in ended. Sign in again to see every PC of your account.": "로그인이 끝났습니다. 계정의 PC를 모두 보려면 다시 로그인하세요.",
   "The account service could not be reached. The PCs this device is paired with still work.": "계정 서비스에 연결할 수 없습니다. 이 기기와 연결된 PC는 그대로 쓸 수 있습니다.",
-  "Ovis app ({device})": "Ovis 앱 ({device})",
-  "Ovis Desktop ({device})": "Ovis 데스크톱 ({device})",
+  ...APP_NAMES_KO,
   "The sign-in was refused.": "로그인이 거절됐어요.",
   "This sign-in already belongs to another Ovis account. Nothing was changed.": "이 로그인은 이미 다른 Ovis 계정에 연결돼 있어요. 아무것도 바뀌지 않았어요.",
   "never": "없음",

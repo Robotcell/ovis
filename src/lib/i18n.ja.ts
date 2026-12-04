@@ -21,6 +21,7 @@ import { RELAY_JA } from "./i18n/relay.ja.ts";
 import { DASHBOARD_JA } from "./i18n/dashboard.ja.ts";
 import { RUNTIME_MOVE_JA } from "./i18n/runtime-move.ja.ts";
 import { MEMORY_JA } from "./i18n/memory.ja.ts";
+import { APP_NAMES_JA } from "./i18n/app-names.ts";
 
 /**
  * Japanese for every `t("…")` in src/ that no part in lib/i18n/ holds: keys more than one feature
@@ -118,8 +119,7 @@ const BASE: Record<string, string> = {
   "This account service can't sign in a browser on this PC yet.": "このアカウントサービスは、この PC のブラウザーでのサインインにまだ対応していません。",
   "Your sign-in ended. Sign in again to see every PC of your account.": "サインインが終了しました。アカウントのすべての PC を表示するには、もう一度サインインしてください。",
   "The account service could not be reached. The PCs this device is paired with still work.": "アカウントサービスに接続できません。このデバイスとペアリング済みの PC はそのまま使えます。",
-  "Ovis app ({device})": "Ovis アプリ ({device})",
-  "Ovis Desktop ({device})": "Ovis デスクトップ ({device})",
+  ...APP_NAMES_JA,
   "The sign-in was refused.": "サインインが拒否されました。",
   "This sign-in already belongs to another Ovis account. Nothing was changed.": "このサインインはすでに別の Ovis アカウントで使われています。何も変更されていません。",
   "never": "なし",
