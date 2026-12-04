@@ -133,15 +133,15 @@ describe("LazySurface", () => {
         createElement(LazySurface, { mode: "modal", onClose: () => {} }, createElement(Failing)),
       ));
       const loading = page.container.querySelector('[role="dialog"][aria-modal="true"]');
-      expect(loading?.contains(page.window.document.activeElement)).toBe(true);
+      expect(loading?.contains(document.activeElement)).toBe(true);
       await act(async () => { rejectLoad(new TypeError("Failed to fetch dynamically imported module")); });
       await waitUntil(() => page.container.querySelector('[role="alert"]') !== null, "lazy error alert");
       const dialog = page.container.querySelector('[role="dialog"][aria-modal="true"]');
-      expect(dialog?.contains(page.window.document.activeElement)).toBe(true);
+      expect(dialog?.contains(document.activeElement)).toBe(true);
       const buttons = [...dialog!.querySelectorAll("button")];
       buttons.at(-1)!.focus();
       await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Tab", cancelable: true })); });
-      expect(dialog?.contains(page.window.document.activeElement)).toBe(true);
+      expect(dialog?.contains(document.activeElement)).toBe(true);
     } finally {
       console.error = origError;
       opener.remove();
