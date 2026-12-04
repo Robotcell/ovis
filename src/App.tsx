@@ -16,7 +16,7 @@ import { PANE_TABPANEL_ID, paneTabPanelLabel } from "./lib/paneRegion.ts";
 import { AccessGate } from "./components/AccessGate.tsx";
 import { AgentMark } from "./components/AgentMark.tsx";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
-import { SetupGuide, SetupGuideResume } from "./components/SetupGuide.tsx";
+import { SetupGuideResume } from "./components/SetupGuideResume.tsx";
 import { useOtherDevice, useSetupGuide } from "./lib/useSetupGuide.ts";
 import { armHints, browserStorage, setupRowState } from "./lib/firstHints.ts";
 import { alertsFailed, alertsHere, alertsSurfaces } from "./lib/setupGuideFlow.ts";
@@ -36,7 +36,6 @@ import { setTabLabelLearning, settleTabLabels, subscribeTabLabels } from "./lib/
 import { customTabLabel, tabLabel } from "./lib/tabName.ts";
 import { agentName } from "./lib/runtimeMove.ts";
 import { TabStrip } from "./components/TabStrip.tsx";
-import { SettingsDialog } from "./components/SettingsDialog.tsx";
 import { loadedOnSettingsEntry } from "./lib/settingsHistory.ts";
 import { useSettingsDialog } from "./lib/useSettingsDialog.ts";
 import { usePhoneSheetBack } from "./lib/sheetHistory.ts";
@@ -111,9 +110,7 @@ import { pcHeld } from "./lib/relay/newPcHere.ts";
 import { OwnJoinCard } from "./components/OwnJoins.tsx";
 import { AccountApprovals } from "./components/AccountApprovals.tsx";
 import { TelemetryNotice } from "./components/TelemetryControls.tsx";
-import { FilesDialog } from "./components/FilesDialog.tsx";
 import { folderQueryFor } from "./lib/paletteFolders.ts";
-import { FileViewer } from "./components/FileViewer.tsx";
 import { WebPanel } from "./components/WebPanel.tsx";
 import { BrowserSidePanel } from "./components/BrowserSidePanel.tsx";
 import { ServerBrowserLive } from "./components/ServerBrowserLive.tsx";
@@ -124,7 +121,6 @@ import { BrowserPanel } from "./components/BrowserPanel.tsx";
 import { agentTabRoom, useAgentTabReveal } from "./lib/agentTabReveal.ts";
 import { BrowserTabsGroup } from "./components/BrowserTabsGroup.tsx";
 import { WebPanelContext } from "./lib/webPanel.ts";
-import { RepoDiffViewer } from "./components/RepoDiffViewer.tsx";
 import { noteBlock, noteBlockWord } from "./lib/diffLineNotes.ts";
 import { directHostOf, useDirectNotice } from "./lib/directNotice.ts";
 import { relayNoticeOf, useRelayNotice } from "./lib/relayNotice.ts";
@@ -179,6 +175,14 @@ import { useAddressBar } from "./lib/useAddressBar.ts";
 import { OvisMark } from "./components/OvisMark.tsx";
 import { catchTypeAhead } from "./lib/typeAhead.ts";
 import { goalStatusWord, sessionMenuLines, sizeWords, useSessionStats, workedWords } from "./lib/sessionStats.ts";
+import { lazyComponent } from "./lib/lazyChunk.ts";
+import { LazyFilesHost, LazySurface } from "./components/LazySurface.tsx";
+
+const SetupGuide = lazyComponent(() => import("./components/SetupGuide.tsx").then((m) => m.SetupGuide));
+const SettingsDialog = lazyComponent(() => import("./components/SettingsDialog.tsx").then((m) => m.SettingsDialog));
+const FilesDialog = lazyComponent(() => import("./components/FilesDialog.tsx").then((m) => m.FilesDialog));
+const FileViewer = lazyComponent(() => import("./components/FileViewer.tsx").then((m) => m.FileViewer));
+const RepoDiffViewer = lazyComponent(() => import("./components/RepoDiffViewer.tsx").then((m) => m.RepoDiffViewer));
 
 const APP_TITLE = "Ovis";
 const KEY_FOCUS_MS = 1000;
@@ -341,8 +345,7 @@ export function App() {
   snapshotRef.current = snapshot;
 
   const loadHealth = useCallback(async () => {
-    await readBridgeHealth();
-    await readLocalHealth();
+    await Promise.all([readBridgeHealth(), readLocalHealth()]);
   }, []);
   usePairFromAddress({ locked, pairCode, auth, consumePairCode, onPaired, loadHealth });
   const { snapshotRequests, recovery, reorderCoordinator, load, scheduleRefetch, onRosterStream } = useRosterLoader({ locked, healthFailing: localFreshness === "unknown" || localFreshness === "unavailable", rosterIn, setMachines, setMachineRosterLoaded, setError, setCarrierLost, setLocked, loadHealth, lockedRef, refetchTimer });
@@ -792,6 +795,7 @@ export function App() {
   // a lost carrier is told beside the PC's own row; with no such row drawn (none read yet, hidden here,
   // or the sidebar switch's Agents alone) the list says it
   const listError = error ?? (carrierLost !== null && (shownSidebarLists(settings) === "agents" || !sidebarMachines.some((machine) => machine.id === "local")) ? t("Can't reach the PC. Check your connection, then try again.") : null);
+
   const waitingRosters = useWaitingRosters(sidebarMachines, machines.find((machine) => machine.id === selectedMachineId), activity.status);
   const sessionTally = sessionCountsAcross(waitingRosters);
   const nextWaiting = nextWaitingTarget(waitingRosters, { machineId: selectedMachineId, paneId: selectedPaneId });
@@ -959,12 +963,14 @@ export function App() {
       }} {...(sheet ? { onClose: closeServerTab } : {})} />
   </MachineContext.Provider>;
   const filesDialog = (docked: boolean): ReactNode => selectedPane && (
-    <FilesDialog docked={docked} covered={docked && filesCovered} panelStart={docked ? <FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} /> : undefined}
-      start={selectedPane.foreground_cwd ?? selectedPane.cwd ?? ""} paneId={selectedPane.pane_id} viewing={(viewing !== null && !fileDocked) || diffViewing !== null} onOpenFile={viewFile}
-      onOpenDiff={(comparison, file) => openDiff({ machineId: selectedMachineId, paneId: selectedPane.pane_id, directory: selectedPane.foreground_cwd ?? selectedPane.cwd ?? null, ...comparison, path: file.path, oldPath: file.old_path })}
-      onBrowseFolders={(path) => actions.openPalette(folderQueryFor(path, null))}
-      machineName={selectedMachineId !== LOCAL_MACHINE || machines.length > 1 ? selectedMachine?.name : undefined}
-      onClose={() => setFilesOpen(false)} />
+    <LazyFilesHost docked={docked} covered={filesCovered} viewing={(viewing !== null && !fileDocked) || diffViewing !== null} onClose={() => setFilesOpen(false)} resetKey={`${selectedMachineId}:${selectedPane.pane_id}:${docked}`}>
+      <FilesDialog phoneBackOwned docked={docked} covered={docked && filesCovered} panelStart={docked ? <FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} /> : undefined}
+        start={selectedPane.foreground_cwd ?? selectedPane.cwd ?? ""} paneId={selectedPane.pane_id} viewing={(viewing !== null && !fileDocked) || diffViewing !== null} onOpenFile={viewFile}
+        onOpenDiff={(comparison, file) => openDiff({ machineId: selectedMachineId, paneId: selectedPane.pane_id, directory: selectedPane.foreground_cwd ?? selectedPane.cwd ?? null, ...comparison, path: file.path, oldPath: file.old_path })}
+        onBrowseFolders={(path) => actions.openPalette(folderQueryFor(path, null))}
+        machineName={selectedMachineId !== LOCAL_MACHINE || machines.length > 1 ? selectedMachine?.name : undefined}
+        onClose={() => setFilesOpen(false)} />
+    </LazyFilesHost>
   );
 
   return (
@@ -1196,14 +1202,14 @@ export function App() {
         <PendingKeys pending={ownWindow ? [] : pendingKeys} onDecline={(id) => { void declinePendingKey(id).catch((error: unknown) => console.warn("Ovis: the device was not declined", error instanceof Error ? error.name : error)); }} />
         {removedNotices.length > 0 && <DeviceRemovedNotice events={removedNotices} onDismiss={dismissRemovedNotice} />}
         {setupGuide.guide === null && <FirstStartHints active={locked === false} />}
-        {setupGuide.guide !== null && <MachineContext.Provider value="local"><SetupGuide auth={auth} security={security} opensAll={machineSessions.peek("local")?.socket?.accountOpensAll() === true} onEnableAlerts={enableNotifications} settingsOpen={settingsOpen} pushOn={pushOn} sharedSettingsKnown={sharedSettingsKnown} notifications={notifications} hidden={setupGuide.paused} state={setupGuide.guide} dispatch={setupGuide.dispatch} onClose={setupGuide.close} onOpenSettings={(page) => { setSettingsLinkPage(page); setSettingsOpen(true); }}
+        {setupGuide.guide !== null && <MachineContext.Provider value="local"><LazySurface mode="page" hidden={setupGuide.paused} onClose={setupGuide.close} resetKey={setupGuide.guide.step}><SetupGuide auth={auth} security={security} opensAll={machineSessions.peek("local")?.socket?.accountOpensAll() === true} onEnableAlerts={enableNotifications} settingsOpen={settingsOpen} pushOn={pushOn} sharedSettingsKnown={sharedSettingsKnown} notifications={notifications} hidden={setupGuide.paused} state={setupGuide.guide} dispatch={setupGuide.dispatch} onClose={setupGuide.close} onOpenSettings={(page) => { setSettingsLinkPage(page); setSettingsOpen(true); }}
           onOpenTelemetry={() => { setSettingsLinkPage("about"); setSettingsLinkSection("telemetry"); setSettingsOpen(true); }}
           // the tab was just made: picked before the roster has it, the pick would be released as a closed pane
           onOpenTerminal={(paneId) => { const at = picks.current; const latest = setupGuide.ticket(); void load().finally(() => { if (latest() && picks.current === at) selectTarget("local", paneId, "terminal"); }); }}
           onStarting={setupGuide.voidTickets}
           onPaired={() => void loadHealth()}
           onOpened={(paneId, agentStarted) => { if (agentStarted) actions.agentStarted("local", paneId);
-            if (agentStarted && setupGuide.guide?.reopened !== true) { try { armHints(window.localStorage); } catch {} } setupGuide.finish(() => selectTarget("local", paneId)); void load(); }} /></MachineContext.Provider>}
+            if (agentStarted && setupGuide.guide?.reopened !== true) { try { armHints(window.localStorage); } catch {} } setupGuide.finish(() => selectTarget("local", paneId)); void load(); }} /></LazySurface></MachineContext.Provider>}
         {guideShown ? null :
         <div ref={paneAreaRef} className={`pane-split${paneSplit ? " is-split" : ""}`} onDragEnterCapture={paneDragOver} onDragOverCapture={paneDragOver} onDragLeave={paneDragLeave} onDropCapture={paneDrop}>
           {shownSlots.map((slot) => {
@@ -1362,9 +1368,9 @@ export function App() {
         </div>
         </WebPanelContext.Provider>
         </OpenFileContext.Provider>
-        {viewing !== null && fileDocked && <MachineContext.Provider value={viewing.machineId}>
+        {viewing !== null && fileDocked && <MachineContext.Provider value={viewing.machineId}><LazySurface mode="docked" onClose={closeFile} resetKey={fileViewerKey(viewing)}>
           <FileViewer key={fileViewerKey(viewing)} docked panelStart={<FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} />} path={viewing.path} paneId={viewing.paneId} onClose={closeFile} onOpen={(path) => openFile({ ...viewing, path, presentation })} onKind={reportFileKind} onTogglePresentation={toggleFilePresentation} keyboardActive={!settingsOpen} editable={fileEditable} />
-        </MachineContext.Provider>}
+        </LazySurface></MachineContext.Provider>}
         {filesOpen && filesDocked && filesDialog(true)}
         {webPage !== null && !(viewing !== null && fileDocked) &&
           <WebPanel key={webPage} url={webPage} docked={filePanelAvailable} covered={webDialogCover} onClose={closeWebPage} panelStart={filePanelAvailable ? <FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} /> : undefined} />}
@@ -1437,12 +1443,12 @@ export function App() {
         setFilesOpen(false);
         selectTargetRef.current(machineId, paneId);
       }} />
-      <SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={closeSettings} onUsageLogin={(paneId) => { closeSettings(); selectTarget("local", paneId, "terminal"); void load(); }} onOpenPane={(machineId, paneId) => { closeSettings(); selectTarget(machineId, paneId, "terminal"); void load(); }} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={(viewing !== null && !fileDocked) || diffViewing !== null || (webPage !== null && !filePanelAvailable) || serverBrowserSheet !== null} projectFolder={selectedMachineId === "local" ? selectedPane?.cwd ?? null : null} />
+      {settingsOpen && <LazySurface mode="modal" onClose={closeSettings} resetKey={settingsOpen}><SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={closeSettings} onUsageLogin={(paneId) => { closeSettings(); selectTarget("local", paneId, "terminal"); void load(); }} onOpenPane={(machineId, paneId) => { closeSettings(); selectTarget(machineId, paneId, "terminal"); void load(); }} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={(viewing !== null && !fileDocked) || diffViewing !== null || (webPage !== null && !filePanelAvailable) || serverBrowserSheet !== null} projectFolder={selectedMachineId === "local" ? selectedPane?.cwd ?? null : null} /></LazySurface>}
       {filesOpen && !filesDocked && filesDialog(false)}
       {serverBrowserSheet === "cards" && browserSidePanel(true)}
       {serverBrowserSheet === "live" && liveTab !== null && <ServerBrowserLive key={`${selectedMachineId}:${liveTab.id}`} machineId={selectedMachineId} pcName={selectedMachineId === "local" ? null : selectedMachine?.name ?? null}
         tab={liveTab} docked={false} onClose={closeServerTab} />}
-      {diffViewing !== null && <MachineContext.Provider value={diffViewing.machineId}>
+      {diffViewing !== null && <MachineContext.Provider value={diffViewing.machineId}><LazySurface mode="modal" onClose={closeDiff} resetKey={`${diffViewing.scope}:${diffViewing.path}`}>
         <RepoDiffViewer key={`${diffViewing.scope}:${diffViewing.path}`} target={diffViewing} onClose={closeDiff} onOpenFile={async (path) => {
           try {
             if (await openDiffFile({ path, paneId: diffViewing.paneId, machineId: diffViewing.machineId })) { if (!filesDocked) setFilesOpen(false); return; }
@@ -1462,10 +1468,10 @@ export function App() {
           const block = noteBlock({ paneId: diffViewing.paneId, pane: machine?.snapshot?.panes.find((pane) => pane.pane_id === diffViewing.paneId), watching: auth?.role === "watch", observing: diffPaneObserving === "watching", mounted: diffPaneObserving !== "unknown", reachable: machine?.state === "connected" });
           return { machine: machine?.name ?? diffViewing.machineId, blocked: block === null ? null : noteBlockWord(t, block) };
         })()} />
-      </MachineContext.Provider>}
-      {viewing !== null && !fileDocked && <MachineContext.Provider value={viewing.machineId}>
+      </LazySurface></MachineContext.Provider>}
+      {viewing !== null && !fileDocked && <MachineContext.Provider value={viewing.machineId}><LazySurface mode="modal" onClose={closeFile} resetKey={fileViewerKey(viewing)}>
         <FileViewer key={fileViewerKey(viewing)} path={viewing.path} paneId={viewing.paneId} onClose={closeFile} onOpen={(path) => openFile({ ...viewing, path, presentation })} onKind={reportFileKind} onTogglePresentation={toggleFilePresentation} keyboardActive={!settingsOpen} editable={fileEditable} />
-      </MachineContext.Provider>}
+      </LazySurface></MachineContext.Provider>}
       {worktreeFor && <WorktreeRequestDialog request={worktreeFor} onClose={() => setWorktreeFor(null)} onOpenPane={(paneId) => { setWorktreeFor(null); selectTarget(worktreeFor.machineId, paneId); }} onOpened={(opened) => {
         setWorktreeFor(null);
         if (opened.agent_started === true) actions.agentStarted(worktreeFor.machineId, opened.pane_id);

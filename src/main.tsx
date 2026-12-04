@@ -12,11 +12,12 @@ import "./fonts/fonts.css";
 import "./styles.css";
 import { App } from "./App.tsx";
 import { AppCrash, CrashProbe } from "./components/AppCrash.tsx";
-import { FileReader } from "./components/FileReader.tsx";
+import { LazySurface } from "./components/LazySurface.tsx";
 import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { SignInReturn } from "./components/SignInReturn.tsx";
 import { CALLBACK_PATH, takeReturn } from "./lib/account/ownWindow.ts";
 import { readerFromSearch, reloadWhenReaderChanges } from "./lib/fileReader.ts";
+import { lazyComponent } from "./lib/lazyChunk.ts";
 import { pageSearch } from "./lib/pageQuery.ts";
 import { reloadRestoredAppPage } from "./lib/pageRestore.ts";
 import { bootRelayShell } from "./lib/relay/boot.ts";
@@ -25,6 +26,8 @@ import { shellMode } from "./lib/shellMode.ts";
 import { isReportableWindowError } from "./lib/uncaughtErrors.ts";
 import "./lib/viewport.ts";
 import { watchSheetExits } from "./lib/sheets.ts";
+
+const FileReader = lazyComponent(() => import("./components/FileReader.tsx").then((m) => m.FileReader));
 
 watchSheetExits();
 reloadRestoredAppPage();
@@ -53,7 +56,7 @@ function renderApp(): Root {
       <RenderBoundary resetKey={null} fallback={(_retry, error) => <AppCrash error={error} />}>
         <CrashProbe region="root" />
         <SettingsProvider>
-          {signInReturn !== null ? <SignInReturn params={signInReturn} /> : reader !== null ? <FileReader target={reader} /> : <App />}
+          {signInReturn !== null ? <SignInReturn params={signInReturn} /> : reader !== null ? <LazySurface mode="page"><FileReader target={reader} /></LazySurface> : <App />}
         </SettingsProvider>
       </RenderBoundary>
     </StrictMode>,

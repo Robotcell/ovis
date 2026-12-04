@@ -40,6 +40,8 @@ export function watchPreloadErrors(target: EventTarget): () => void {
 }
 if (typeof window !== "undefined") watchPreloadErrors(window);
 
+import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+
 export function lazyChunk<T>(load: () => Promise<T>): () => Promise<T> {
   let pending: Promise<T> | null = null;
   return () => {
@@ -49,4 +51,8 @@ export function lazyChunk<T>(load: () => Promise<T>): () => Promise<T> {
     });
     return pending;
   };
+}
+
+export function lazyComponent<T extends ComponentType<any>>(load: () => Promise<T>): LazyExoticComponent<T> {
+  return lazy(lazyChunk(() => load().then((Component) => ({ default: Component }))));
 }
