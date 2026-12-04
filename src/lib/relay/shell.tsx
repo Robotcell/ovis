@@ -811,6 +811,7 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     // a first link this PC refused (linkRefused): its words say more than the end of the session that may follow it
     const refused = refusedLinks.get(attempt.offer.server_id);
     let failure = refusalOf(error) ?? failureOf(error, { code: attempt.code, paired: attempt.paired, compared: attempt.compared === true, codeless: attempt.codeless === true });
+    if (attempt.accountOpen !== undefined && error instanceof MuxProtocolError && error.code === "internal_error") failure = "list-pc-held";
     // the PC ended a marked pairing's new row before its link passed, with a refusal of its own words or none: the
     // record the scan replaced still names a pairing the PC may hold, and opens it as before the scan
     const restored = refused !== undefined || (attempt.fresh === true && failure === "revoked") ? await reopenOlder(attempt) : "none";

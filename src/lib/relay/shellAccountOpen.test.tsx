@@ -536,15 +536,17 @@ const refused = (code: string, hold?: HoldState) =>
   Object.assign(new MuxProtocolError("protocol_error", "PC refused"), { code, ...(hold === undefined ? {} : { hold }) });
 
 it.each([
-  ["account_unreachable", "account-unreachable", "Desk could not reach your Ovis account"],
-  ["account_readd_required", "account-readd", "Add Desk to your account again"],
-] as const)("listing confirmation: %s says why on the PC's page, with Try again, and starts no pairing", async (code, failure, title) => {
+  ["account_unreachable", "account-unreachable"],
+  ["account_readd_required", "account-readd"],
+  ["internal_error", "list-pc-held"],
+] as const)("legacy account refusal: %s shows a neutral line, keeps the key, and starts no pairing", async (code, failure) => {
   let attempts = 0;
   const run = await accountPc({ open: async () => { attempts++; throw refused(code); } });
   await run.openPage();
   expect(run.current().state).toMatchObject({ kind: "failed", failure });
   const screen = renderToStaticMarkup(createElement(SettingsProvider, null, createElement(RelayShell, run.current())));
-  expect(screen).toContain(title);
+  expect(screen).toContain("Desk is not ready to connect");
+  expect(screen).not.toMatch(/Not me|Approve|was removed|Add Desk to your account again/);
   expect(screen).toContain("Try again");
   expect({ attempts, navigations: run.navigations, key: (await run.accountStore.get("signin_key"))?.no }).toEqual({ attempts: 1, navigations: [], key: 7 });
 });
