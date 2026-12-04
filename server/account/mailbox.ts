@@ -367,6 +367,11 @@ export class AccountMailbox {
     const key = this.listingKey(binding);
     if (key === null) return "refused";
     if (this.listingStands(key)) return "confirmed";
+    if (this.options.devices.linkBinding() === binding) {
+      await this.readSnapshot();
+      if (this.options.devices.linkBinding() !== binding) return "refused";
+      return this.listingFresh(binding) ? "confirmed" : "unreachable";
+    }
     const verdict = await (this.listingCheck?.key === key ? this.listingCheck.verdict : this.checkListing(binding));
     if (verdict !== "confirmed") return verdict;
     const now = this.listingKey(binding);
@@ -417,7 +422,7 @@ export class AccountMailbox {
     const account = devices.account();
     let identity: RelayIdentity | undefined;
     try { identity = this.options.identity(); } catch { return null; }
-    if (this.stopped || !identity || account === null || devices.serviceBinding() !== binding) return null;
+    if (this.stopped || !identity || account === null || (devices.serviceBinding() ?? devices.linkBinding()) !== binding) return null;
     return [binding, account, identity.server_id, devices.serviceListing() ?? ""].join("\0");
   }
 
@@ -512,6 +517,8 @@ export class AccountMailbox {
     // an answer is for the binding and account it was asked for: one that came back to another names nothing
     const named = answer !== undefined && answer.binding === linked && answer.account === account ? answer.listing : undefined;
     const pinned = linked === null ? undefined : this.options.devices.serviceListing();
+    const askedAt = this.options.devices.waitClock().now();
+    const wallAt = Date.now();
     if (pinned !== undefined && typeof named === "string" && named !== pinned) {
       logAccess({ event: "account.listing.replaced" });
       this.options.devices.clearAccountBinding("unlisted", "account");
@@ -536,8 +543,8 @@ export class AccountMailbox {
       }, { ...ports, scope: () => this.stopped ? null : ports.scope(),
         // the snapshot is whole and checked, so the service answered this PC: the listing's answer is the newest thing the commit rests on
         // one a link bound lets more in only under the listing its rows were let in under, named by this read's own mailbox
-        widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : pinned === undefined || named === pinned,
-        narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot.removed.map((row) => row.key)); this.options.devices.narrowedRead(); },
+        widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : (pinned === undefined ? named !== null : named === pinned),
+        narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot); this.options.devices.narrowedRead(); },
       });
       if (step2Off && !this.stopped) ports.step2Off?.();
       const devices = this.options.devices;
@@ -548,7 +555,11 @@ export class AccountMailbox {
       if (gone) this.goneAccount = account;
       else if (outcome.committed) this.goneAccount = null;
       if (unlisted && !gone && ((binding !== null && devices.serviceBinding() === binding) || (linked !== null && devices.linkBinding() === linked && !devices.awaitsFirstListing()))) devices.clearAccountBinding("unlisted", "account");
-      else if (outcome.committed && linked !== null && devices.linkBinding() === linked && typeof named === "string") devices.pinServiceListing(linked, named);
+      else if (outcome.committed && linked !== null && devices.linkBinding() === linked) {
+        if (typeof named === "string") devices.pinServiceListing(linked, named);
+        const key = this.listingKey(linked);
+        if (key !== null) this.listingConfirmed = { key, at: askedAt, wallAt, seq: ++this.listingChecks };
+      }
       return { outcome, adds: 0, whole: outcome.committed || step2Off || (switching && gone) };
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);

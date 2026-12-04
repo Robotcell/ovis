@@ -260,6 +260,9 @@ export async function handleRequest(request: Request, ctx: ServerContext): Promi
     setRequestRoute("window-pc-refusal");
     return windowPcOnly();
   }
+  if (["/api/account/approval", "/api/account/lock", "/api/account/unlock"].includes(pathname)) {
+    return jsonResponse({ error: { code: "not_found", message: `unknown endpoint ${pathname}` } }, 404);
+  }
   const accountRefusal = accountDispatchRefusal(request, ctx);
   if (accountRefusal !== null) return accountRefusal;
   // the machine profile on TCP: its liveness for every caller; no credential or header of the request is read

@@ -1,5 +1,5 @@
 /** One-time transition from the PC's old account policy to a snapshot cache plus local Revokes. */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseAccountDevicesFile } from "../../shared/account-snapshot.ts";
 import { isAccountKeyEncoding, isIsoTime } from "../../shared/account-records.ts";
@@ -9,11 +9,24 @@ import { privateStateRefusal, writePrivateState } from "../private-state.ts";
 import { blockMade, localRevokeId, parseEvidence } from "./removal-evidence.ts";
 
 const RETIRED = ["account-log.json", "account-log-overflowed.json", "account-order.json", "account-held.json",
-  "account-enrolling.json", "account-removed.json", "device-journal.json", "account-handed-lifts.json", "account-approval.json"];
+  "account-enrolling.json", "account-removed.json", "device-journal.json", "account-handed-lifts.json", "account-approval.json", "restamp.json", "restamp-rollback.json",
+  "restamp-participant.json", "restamp-folder-id.json", "restamp-done.json", "restamp-refused.json"];
+
+export function realStateDirectory(dir: string): boolean {
+  return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+function regular(dir: string, name: string): boolean {
+  if (!realStateDirectory(dir)) throw new Error(`Not a real state directory: ${dir}`);
+  const entry = lstatSync(join(dir, name), { throwIfNoEntry: false });
+  if (!entry) return false;
+  if (!entry.isFile()) throw new Error(`Not a regular state file: ${name}`);
+  return true;
+}
 
 function saved(dir: string, name: string): unknown {
   const path = join(dir, name);
-  if (!existsSync(path)) return undefined;
+  if (!regular(dir, name)) return undefined;
   const unsafe = privateStateRefusal(path, process.platform, process.getuid?.(), false);
   if (unsafe !== null) throw new Error(unsafe);
   return JSON.parse(readFileSync(path, "utf8"));
@@ -27,7 +40,7 @@ function previousJournal(dir: string): unknown {
 function tombs(doc: unknown, name = "account-tombstones.json"): AccountTombstone[] {
   if (doc === undefined) return [];
   const rows = parseTombstones(doc);
-  if (rows === null || rows.some(row => row.record_id === "local" && (!isIsoTime(row.removed_at) || !isAccountKeyEncoding(row.key)))) throw new Error(`Cannot migrate this PC's local Revokes: cannot read ${name}`);
+  if (rows === null || rows.some(row => row.record_id === "local" && !isAccountKeyEncoding(row.key))) throw new Error(`Cannot migrate this PC's local Revokes: cannot read ${name}`);
   return rows;
 }
 
@@ -65,19 +78,21 @@ export function mergeLocalRevokes(active: string, sibling: string): string | nul
 
 function cleanup(dir: string): void {
   for (const name of RETIRED) {
-    try { rmSync(join(dir, name), { force: true }); } catch { /* The running server never reads retired files. */ }
+    try { if (regular(dir, name)) rmSync(join(dir, name)); } catch { /* The running server never reads retired files. */ }
   }
 }
 
 /** Never delete the sole copy of a local revocation. On failure the caller can start, but not grant from this folder. */
 export function migrateAccountState(dir: string): string | null {
   try {
+    if (!realStateDirectory(dir)) throw new Error(`Not a real state directory: ${dir}`);
     if (!["account-tombstones.json", "account-tombstones.pending.json", "account-devices.json", ...RETIRED].some(name => existsSync(join(dir, name)))) return null;
     const canonical = saved(dir, "account-tombstones.json");
     const migrated = isJsonObject(canonical) && canonical.v === 2;
     const pending = saved(dir, "account-tombstones.pending.json");
-    if (migrated && pending === undefined && !existsSync(join(dir, "account-removed.json"))) {
-      tombs(canonical); cleanup(dir); return null;
+    if (migrated && pending === undefined && !existsSync(join(dir, "account-removed.json"))
+      && tombs(canonical).every(row => row.record_id !== "local" || isIsoTime(row.removed_at))) {
+      cleanup(dir); return null;
     }
     const projected = [...tombs(canonical), ...tombs(pending, "account-tombstones.pending.json")];
     const old = saved(dir, "account-removed.json");
@@ -94,13 +109,13 @@ export function migrateAccountState(dir: string): string | null {
     const remove = (account: string, key: string) => { const keys = removed.get(account) ?? new Set<string>(); keys.add(key); removed.set(account, keys); };
     for (const item of projected) {
       if (item.record_id === "local") {
-        if (!ended.has(localRevokeId(item.key, item.account, item.removed_at))) local.set(item.key, item);
+        if (!ended.has(localRevokeId(item.key, item.account, item.removed_at))) local.set(item.key, isIsoTime(item.removed_at) ? item : { ...item, removed_at: new Date().toISOString() });
       } else if (!blockMade(item.records)) remove(item.account, item.key);
     }
     // An account tombstone shadowed the PC's local one. The latter still stands until a re-pair names that Revoke.
     for (const record of localHistory?.revokes ?? []) if (!ended.has(record.id)) {
       if (!isAccountKeyEncoding(record.key)) throw new Error("Cannot identify a key revoked on this PC");
-      local.set(record.key, { key: record.key, account: record.account ?? "", record_id: "local", removed_at: record.at });
+      local.set(record.key, { key: record.key, account: record.account ?? "", record_id: "local", removed_at: isIsoTime(record.at) ? record.at : new Date().toISOString() });
     }
     for (const marker of evidence?.markers ?? []) if (marker.removals.some(item => !blockMade(item.records))) remove(marker.account, marker.key);
     // A damaged old journal cannot confer account access. Its terminal row removals are only relevant to old paired rows.
@@ -110,6 +125,7 @@ export function migrateAccountState(dir: string): string | null {
       if (isJsonObject(entry) && typeof entry.row === "string" && typeof entry.kind === "string") last.set(entry.row, entry.kind);
     }
     const endedRow = (id: string) => last.get(id) === "remove" || last.get(id) === "drop";
+    regular(dir, "devices.json");
     const registry = readDeviceRegistry(join(dir, "devices.json"), false);
     if (registry.kind === "bad" && [...last.values()].some(kind => kind === "remove" || kind === "drop")) {
       throw new Error("Cannot finish a journalled local removal until devices.json is readable");

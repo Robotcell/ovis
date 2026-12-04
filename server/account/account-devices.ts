@@ -1,5 +1,5 @@
 /** The last complete account device list for one relay identity. */
-import { existsSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { accountDeviceId } from "../../shared/account-records.ts";
 import { accountLabel } from "../../shared/account-asker.ts";
@@ -12,7 +12,6 @@ export type { AccountRow, AccountRowPorts, AccountRowSource, AccessAnswer, DropR
 export { accountRowsFor } from "./account-row-source.ts";
 
 export const ACCOUNT_DEVICES_FILE = "account-devices.json";
-export const ACCOUNT_DEVICES_MAX = 100;
 /** Section 5: a row this PC saw no sign-in of for this many days expires here, whatever the service says. */
 /** T56: with no whole read for this long, every account-joined row waits for one again. */
 export const STALE_READ_MS = 60 * 60_000;
@@ -47,6 +46,15 @@ export class AccountDeviceStore implements AccountRowSource {
   missing(): boolean { return !existsSync(this.path); }
 
   account(): string | null { return this.file.account; }
+
+  observedRemoval(key: string): string | undefined {
+    const entry = this.file.removed?.find(row => row.key === key);
+    return entry ? `${this.file.account}:${entry.no}` : undefined;
+  }
+
+  rememberRemoved(list: ListCommit): void {
+    if (this.file.account === list.account && list.removed.length) this.write({ ...this.file, removed: list.removed });
+  }
 
   lastVersion(account: string | null): number | null { return account !== null && this.file.account === account ? this.file.version : null; }
 
@@ -99,7 +107,7 @@ export class AccountDeviceStore implements AccountRowSource {
 
   removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void): void {
     this.usable();
-    if (this.detach(this.file.devices.filter(row => ids.includes(row.id)), reason, close).length) this.write(this.file);
+    this.persistDrops(this.file.devices.filter(row => ids.includes(row.id)), reason, close);
   }
 
   live(id: string): boolean {
@@ -134,7 +142,7 @@ export class AccountDeviceStore implements AccountRowSource {
       && !this.ports.heldByDevicesJson(entry.key) && this.ports.admits(entry.key, list.account));
     const keys = new Set(eligible.map(entry => entry.key));
     const leaving = this.file.devices.filter(row => this.file.account !== list.account || !keys.has(row.key));
-    const dropped = this.detach(leaving, "list", this.ports.closeSessions);
+    const dropped = this.persistDrops(leaving, "list", this.ports.closeSessions);
     const retained = this.file.devices.map(row => {
       if (row.state === "live") return row;
       const { approval: _approval, ...rest } = row;
@@ -143,7 +151,7 @@ export class AccountDeviceStore implements AccountRowSource {
     const present = new Set(retained.map(row => row.key));
     // A mailbox remove may already have cut a row from this version. Re-reading identical service state cannot restore it.
     const unchangedVersion = !this.legacy && this.file.account === list.account && this.file.snapshot !== null && this.file.version === list.version;
-    const added = unchangedVersion ? [] : eligible.filter(entry => !present.has(entry.key)).slice(0, Math.max(0, ACCOUNT_DEVICES_MAX - retained.length));
+    const added = unchangedVersion ? [] : eligible.filter(entry => !present.has(entry.key));
     const rows = added.map(entry => this.newRow(entry));
     for (const [index, row] of rows.entries()) {
       const entry = added[index]!;
@@ -151,7 +159,7 @@ export class AccountDeviceStore implements AccountRowSource {
         two_step: entry.two_step ?? "unknown", ...(entry.provider === undefined ? {} : { provider: entry.provider }) });
     }
     const devices = [...retained, ...rows];
-    this.write({ account: list.account, version: list.version, snapshot: list.snapshot, devices });
+    this.write({ account: list.account, version: list.version, snapshot: list.snapshot, devices, removed: list.removed });
     this.legacy = false;
     return { admitted: added.map(entry => entry.key), dropped };
   }
@@ -159,8 +167,8 @@ export class AccountDeviceStore implements AccountRowSource {
   /** The PC's account was cleared or its relay identity reset (T44): every account-joined row goes. */
   clear(reason: Exclude<DropReason, "list">): void {
     this.usable();
-    this.detach(this.file.devices, reason, this.ports.closeSessions);
-    this.write({ ...this.file, account: null, snapshot: null });
+    this.persistDrops(this.file.devices, reason, this.ports.closeSessions);
+    this.write({ ...CLEARED });
   }
 
   private newRow(entry: SnapshotDevice): AccountRow {
@@ -170,13 +178,26 @@ export class AccountDeviceStore implements AccountRowSource {
       origin, confirmed_at: origin.at, last_signin_day: null, state: "live", hold_until: null };
   }
 
+  /** A restart can only recover the narrowed cache. If replacement fails, invalidate the stale file. */
+  private persistDrops(rows: readonly AccountRow[], reason: DropReason, close?: AccountRowPorts["closeSessions"]): string[] {
+    if (!rows.length) return [];
+    const ids = new Set(rows.map(row => row.id));
+    if (reason === "revoke" || reason === "remove" || reason === "revoke_all" || reason === "block") {
+      this.pendingDrops.push(...rows.map(row => this.dropEntry(row, this.file.account, reason)));
+    }
+    try { this.write({ ...this.file, devices: this.file.devices.filter(row => !ids.has(row.id)) }); }
+    catch (error) {
+      try { if (existsSync(this.path)) unlinkSync(this.path); }
+      finally { this.detach(rows, reason, close); }
+      throw error;
+    }
+    return this.detach(rows, reason, close);
+  }
+
   private detach(rows: readonly AccountRow[], reason: DropReason, close?: AccountRowPorts["closeSessions"]): string[] {
     if (rows.length === 0) return [];
     const ids = new Set(rows.map(row => row.id));
     this.file = { ...this.file, devices: this.file.devices.filter(row => !ids.has(row.id)) };
-    if (reason === "revoke" || reason === "remove" || reason === "revoke_all" || reason === "block") {
-      this.pendingDrops.push(...rows.map(row => this.dropEntry(row, this.file.account, reason)));
-    }
     for (const row of rows) close?.(row.id, reason);
     return rows.map(row => row.key);
   }

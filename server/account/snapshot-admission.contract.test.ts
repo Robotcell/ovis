@@ -1,12 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { newRecordId, signAccountRecord, signSafetyRecord } from "../../shared/account-records.ts";
-import { ACCOUNT_OPENS_ALL_FEATURE } from "../../shared/relay-mux.ts";
+import { ACCOUNT_LISTING_ERRORS, ACCOUNT_OPENS_ALL_FEATURE } from "../../shared/relay-mux.ts";
 import { writePrivateState } from "../private-state.ts";
-import { bounded, relayConnection, relayFixture } from "../relay/test-helpers.ts";
+import { bounded, relayConnection, relayFixture, TestClock } from "../relay/test-helpers.ts";
 import { SafetyLog } from "./safety-log.ts";
 import { localRevokeId, RemovalEvidence } from "./removal-evidence.ts";
+import { migrateAccountState } from "./legacy-state.ts";
+import { LISTING_CONFIRMED_MS } from "./mailbox.ts";
+import { ask } from "./pairing.test-helpers.ts";
 import { ACCOUNT, createListedPc } from "./listed-pc.test-helpers.ts";
 
 test("a whole snapshot admits a proved eligible key immediately; its removal closes the session", async () => {
@@ -102,4 +105,101 @@ test("a local Revoke hidden by an old account tombstone survives refresh and res
     devices.revokeAll();
     expect(devices.gated).toBe(true);
   } finally { for (const cleanup of close.reverse()) cleanup(); }
+});
+
+
+test("a device-linked PC grants its cached keys offline only within its own listing confirmation", async () => {
+  const close: (() => void)[] = [];
+  const clock = new TestClock();
+  let offline = false;
+  try {
+    const { fixture, serverId, device } = await createListedPc(fn => close.push(fn), clock,
+      () => offline ? new Response(null, { status: 503 }) : undefined);
+    expect(fixture.app.context.services.devices.linkBinding()).not.toBeNull();
+    offline = true;
+    const fresh = await relayConnection(fixture, { serverId });
+    expect(await bounded(fresh.auth(device))).toMatchObject({ device_id: device.id });
+    clock.advance(LISTING_CONFIRMED_MS + 1);
+    const stale = await relayConnection(fixture, { serverId });
+    expect(await bounded(Promise.race([stale.auth(device, [ACCOUNT_OPENS_ALL_FEATURE, ACCOUNT_LISTING_ERRORS]), stale.serverError]))).toBe("account_unreachable");
+  } finally { for (const fn of close.reverse()) fn(); }
+});
+
+test.each([false, true])("a snapshot that cannot widen closes removed sessions (locally paired=%s)", async local => {
+  const close: (() => void)[] = [];
+  let noMailbox = false;
+  try {
+    const { fixture, service, serverId, device } = await createListedPc(fn => close.push(fn), undefined,
+      req => noMailbox && new URL(req.url).pathname === "/v1/pc/mailbox" ? new Response(null, { status: 503 }) : undefined);
+    const { devices, accountMailbox } = fixture.app.context.services;
+    const id = local ? devices.pairRelay(devices.startPairing().code, "Paired here", device.publicKey)!.device.id : device.id;
+    const conn = await relayConnection(fixture, { serverId });
+    expect(await bounded(conn.auth({ ...device, id }))).toMatchObject({ device_id: id });
+    service.removeDevice(ACCOUNT, device.publicKey);
+    noMailbox = true;
+    expect(await accountMailbox.readSnapshot()).toEqual({ committed: false, reason: "unconfirmed" });
+    expect(await bounded(conn.serverError)).toBe("auth_revoked");
+    expect(devices.has(id)).toBe(false);
+    if (local) {
+      const again = devices.pairRelay(devices.startPairing().code, "Re-paired here", device.publicKey)!;
+      expect(await accountMailbox.readSnapshot()).toEqual({ committed: false, reason: "unconfirmed" });
+      const retained = await relayConnection(fixture, { serverId });
+      expect(await bounded(retained.auth({ ...device, id: again.device.id }))).toMatchObject({ device_id: again.device.id });
+    }
+  } finally { for (const fn of close.reverse()) fn(); }
+});
+
+
+test.if(process.platform !== "win32")("migration skips nonregular retired entries and a sibling that is not a real directory", async () => {
+  const close: (() => void)[] = [];
+  try {
+    const { fixture } = await createListedPc(fn => close.push(fn));
+    fixture.app.stop();
+    const other = join(fixture.stateDir, "fixture-folder");
+    const alias = join(fixture.stateDir, "fixture-alias");
+    mkdirSync(other, { mode: 0o700 });
+    symlinkSync(other, alias, "dir");
+    const keep = join(other, "account-log.json");
+    writePrivateState(keep, { preserve: true });
+    symlinkSync(keep, join(fixture.stateDir, "restamp.json"));
+    const next = relayFixture(false, { stateDir: fixture.stateDir, siblingStateDir: alias });
+    close.push(() => next.app.stop());
+    expect(JSON.parse(readFileSync(keep, "utf8"))).toEqual({ preserve: true });
+    expect(lstatSync(join(fixture.stateDir, "restamp.json")).isSymbolicLink()).toBe(true);
+    expect(migrateAccountState(alias)).toContain("Not a real state directory");
+  } finally { for (const fn of close.reverse()) fn(); }
+});
+
+test("a malformed legacy Revoke date becomes a valid local Revoke across two starts", async () => {
+  const close: (() => void)[] = [];
+  try {
+    const { fixture, device } = await createListedPc(fn => close.push(fn));
+    fixture.app.stop();
+    writePrivateState(join(fixture.stateDir, "account-removed.json"), { v: 1, markers: [], unrevokes: [], revokes: [{
+      id: localRevokeId(device.publicKey, ACCOUNT, "bad date"), key: device.publicKey, account: ACCOUNT, at: "bad date" }] });
+    const before = Date.now();
+    for (let boot = 0; boot < 2; boot++) {
+      const next = relayFixture(false, { stateDir: fixture.stateDir });
+      try {
+        const { devices } = next.app.context.services;
+        expect(devices.accountError).toBeNull();
+        expect(devices.isTombstoned(device.publicKey)).toBe(true);
+        const file = JSON.parse(readFileSync(join(fixture.stateDir, "account-tombstones.json"), "utf8"));
+        expect(Date.parse(file.tombstones[0].removed_at)).toBeGreaterThanOrEqual(before);
+        expect(Date.parse(file.tombstones[0].removed_at)).toBeLessThanOrEqual(Date.now());
+      } finally { next.app.stop(); }
+    }
+  } finally { for (const fn of close.reverse()) fn(); }
+});
+
+test("retired lock and approval endpoints are not found for a snapshot-admitted relay device", async () => {
+  const close: (() => void)[] = [];
+  try {
+    const { fixture, serverId, device } = await createListedPc(fn => close.push(fn));
+    const conn = await relayConnection(fixture, { serverId });
+    await bounded(conn.auth(device));
+    for (const path of ["approval", "lock", "unlock"]) for (const method of ["GET", "POST"] as const) {
+      expect((await ask(conn, `/api/account/${path}`, { method })).status).toBe(404);
+    }
+  } finally { for (const fn of close.reverse()) fn(); }
 });

@@ -18,6 +18,8 @@ export interface AccountRowSource {
   missing(): boolean;
   /** The account of the rows on disk, which can be the previous binding during a move. */
   account?(): string | null;
+  observedRemoval?(key: string): string | undefined;
+  rememberRemoved?(list: ListCommit): void;
   rows(): readonly AccountRow[];
   /** Reset the cursor when the PC leaves its binding; a later add starts a new snapshot history. */
   forgetBinding?(): void;
@@ -92,6 +94,7 @@ export interface DevicesFile {
   snapshot: string | null;
   version: number;
   devices: AccountRow[];
+  removed?: ListCommit["removed"];
 }
 
 export const CLEARED: DevicesFile = { account: null, snapshot: null, version: 1, devices: [] };
@@ -112,7 +115,7 @@ export function loadAccountDevices(path: string, serverId: string): { file: Devi
   try {
     const { file, foreign } = parseAccountDevicesForIdentity(value, serverId);
     // rows admitted under another relay identity name another PC: none of them is a row here
-    return { file: { account: file.account, snapshot: file.snapshot, version: file.version, devices: [...file.devices] }, error: null,
+    return { file: { account: file.account, snapshot: file.snapshot, version: file.version, removed: file.removed, devices: [...file.devices] }, error: null,
       ...(foreign ? { foreign: true } : {}), ...(file.v === 1 ? { legacy: true } : {}) };
   } catch (error) {
     if (!(error instanceof AccountSnapshotError)) throw error;

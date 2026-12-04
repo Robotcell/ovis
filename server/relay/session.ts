@@ -722,12 +722,12 @@ export class RelaySession {
 
   private async enterProved(device: DeviceMatch): Promise<void> {
     const { devices } = this.options.services;
-    const binding = devices.serviceBinding();
+    const binding = devices.serviceBinding() ?? devices.linkBinding();
     if (binding !== null && devices.accountOnly(device.id)) {
       const key = devices.sessionRow(device.id)?.key;
       const verdict = key ? await this.listingVerdict(binding) : "refused";
       if (!this.mux.active) return;
-      if (verdict !== "confirmed" || devices.serviceBinding() !== binding || devices.sessionRow(device.id)?.key !== key) { this.refuseListing(verdict); return; }
+      if (verdict !== "confirmed" || (devices.serviceBinding() ?? devices.linkBinding()) !== binding || devices.sessionRow(device.id)?.key !== key) { this.refuseListing(verdict); return; }
       this.listedFor = binding;
     }
     this.enter(device);

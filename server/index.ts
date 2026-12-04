@@ -79,7 +79,7 @@ import { AccountMailbox, accountServiceUrl, passAccountService } from "./account
 import { PcAccountState } from "./account/pc-binding.ts";
 import { savedServerId } from "./relay/identity.ts";
 import { snapshotPorts } from "./account/snapshot-ports.ts";
-import { mergeLocalRevokes, migrateAccountState } from "./account/legacy-state.ts";
+import { mergeLocalRevokes, migrateAccountState, realStateDirectory } from "./account/legacy-state.ts";
 import { deviceStoreRows } from "./account/device-store-rows.ts";
 import { mergeAccountState } from "./account/account-merge.ts";
 import { AccountMove } from "./account/account-move.ts";
@@ -312,11 +312,8 @@ export function createServer(
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const sameIdentity = (other: string) => { const [mine, theirs] = [savedServerId(stateDir), savedServerId(other)]; return mine === undefined || theirs === undefined || mine === theirs; };
   const candidate = options.siblingStateDir;
-  // Obsolete PC state is ignored even if cleanup fails. Never follow paths named by a plan.
-  for (const name of ["account-approval.json", "account-held.json", "account-enrolling.json", "account-handed-lifts.json", "restamp.json", "restamp-rollback.json", "restamp-participant.json", "restamp-folder-id.json", "restamp-done.json", "restamp-refused.json"]) {
-    try { rmSync(join(stateDir, name), { force: true }); } catch { /* an undeletable plan is still ignored */ }
-  }
-  const sibling = candidate && sameIdentity(candidate) ? candidate : null;
+  if (!realStateDirectory(stateDir)) throw new Error(`Not a real state directory: ${stateDir}`);
+  const sibling = candidate && realStateDirectory(candidate) && sameIdentity(candidate) ? candidate : null;
   const opensAll = true;
   /** paired devices (server/devices.ts) and the PC's Tailscale login: the two ways in besides the token and this PC itself */
   const ovisRelay = (typeof options.relay === "function" ? options.relay() : options.relay)

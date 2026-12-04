@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DeviceStore } from "../devices.ts";
 import { privateStateFs } from "../private-state.ts";
 import { JOIN_HOLD_MS } from "./join-hold.ts";
-import { ACCOUNT_DEVICES_FILE, ACCOUNT_DEVICES_MAX, AccountDeviceStore, type AccountRowPorts, accountRowsFor } from "./account-devices.ts";
+import { ACCOUNT_DEVICES_FILE, AccountDeviceStore, type AccountRowPorts, accountRowsFor } from "./account-devices.ts";
 import { keyOf, listOrigins, snapshotList as list, nameOf, SERVER } from "./account-devices.test-helpers.ts";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -43,7 +43,7 @@ function ports(dir: string, over: Partial<AccountRowPorts> = {}) {
 }
 
 describe("S2-25 account-joined rows in their own file (T34, T35, T44, T49)", () => {
-  test("a whole read immediately admits eligible keys up to the cap, only after a successful write", () => {
+  test("a whole read immediately admits eligible keys only after a successful write", () => {
     const dir = stateDir();
     const { events, ports: p } = ports(dir, { admits: (key) => key !== keyOf("k-guarded"), heldByDevicesJson: (key) => key === keyOf("k-paired") });
     const store = new AccountDeviceStore(dir, SERVER, p);
@@ -65,12 +65,29 @@ describe("S2-25 account-joined rows in their own file (T34, T35, T44, T49)", () 
     expect(broken.rows()).toEqual([]);
     expect(fileKeys(failing)).toEqual([]);
 
-    // capped: past the cap the list admits nobody more
+    // Every eligible key survives the old 100-device cutoff.
     const capped = stateDir();
-    const many = Array.from({ length: ACCOUNT_DEVICES_MAX + 3 }, (_, index) => `k-${index}`);
+    const many = Array.from({ length: 103 }, (_, index) => `k-${index}`);
     const full = new AccountDeviceStore(capped, SERVER, ports(capped).ports);
-    expect(full.commitList(list(many)).admitted).toHaveLength(ACCOUNT_DEVICES_MAX);
-    expect(fileKeys(capped)).toHaveLength(ACCOUNT_DEVICES_MAX);
+    expect(full.commitList(list(many)).admitted).toHaveLength(many.length);
+    expect(fileKeys(capped)).toHaveLength(many.length);
+    const reloaded = new AccountDeviceStore(capped, SERVER, ports(capped).ports);
+    expect(reloaded.access(full.rows()[102]!.id)).toEqual({ ok: true });
+  });
+
+  test("failure to replace the cache cannot restore a removed credential on restart", () => {
+    const dir = stateDir();
+    const closed: string[] = [];
+    const p = ports(dir, { closeSessions: id => closed.push(id) }).ports;
+    const store = new AccountDeviceStore(dir, SERVER, p);
+    store.commitList(list(["old"]));
+    const id = store.rows()[0]!.id;
+    const fault = spyOn(privateStateFs, "renameSync").mockImplementation(() => { throw new Error("disk full"); });
+    try { expect(() => store.commitList(list(["new"], ["old"], 2))).toThrow("disk full"); }
+    finally { fault.mockRestore(); }
+    expect(closed).toEqual([id]);
+    expect(store.live(id)).toBe(false);
+    expect(new AccountDeviceStore(dir, SERVER, p).live(id)).toBe(false);
   });
 
   test("T35: a well-formed list drop closes only account-joined rows with no new marker and cannot give authority by account order", () => {
@@ -124,7 +141,7 @@ describe("S2-25 account-joined rows in their own file (T34, T35, T44, T49)", () 
       events.length = 0;
       const ids = store.rows().map((row) => row.id);
       store.clear(reason);
-      expect({ reason, events }).toEqual({ reason, events: [`close ${ids[0]} ${reason}`, `close ${ids[1]} ${reason}`, ...(reason === "identity_reset" ? [] : ["journal drop k-1 file=[k-1,k-2]", "journal drop k-2 file=[k-1,k-2]"])] });
+      expect({ reason, events }).toEqual({ reason, events: [...(reason === "identity_reset" ? [] : ["journal drop k-1 file=[k-1,k-2]", "journal drop k-2 file=[k-1,k-2]"]), `close ${ids[0]} ${reason}`, `close ${ids[1]} ${reason}`] });
       expect(fileKeys(dir)).toEqual([]);
       expect(new AccountDeviceStore(dir, SERVER, p).rows()).toEqual([]);
     }

@@ -1504,20 +1504,27 @@ export class DeviceStore {
 
   reconcileSnapshotMembers(list: ListCommit): void {
     if (list.account !== this.account()) return;
-    const removed = new Set(list.removed.map(row => row.key));
-    const eligible = new Set(list.devices.filter(row => row.eligible && !removed.has(row.key)).map(row => row.key));
-    const gone = this.devices.filter(row => row.relay_public_key !== undefined
-      && (row.account === list.account || row.member_approved_in === list.account)
-      && (removed.has(row.relay_public_key) || (this.snapshotOnlyMember(row) && !eligible.has(row.relay_public_key))));
+    this.dropListedRemoved(list);
+    const eligible = new Set(list.devices.filter(row => row.eligible).map(row => row.key));
+    const gone = this.devices.filter(row => row.relay_public_key !== undefined && this.snapshotOnlyMember(row)
+      && (row.account === list.account || row.member_approved_in === list.account) && !eligible.has(row.relay_public_key));
     if (!gone.length) return;
     const joined = gone.flatMap(row => row.relay_public_key ? this.joinedRows?.rowsByKey(row.relay_public_key).map(item => item.id) ?? [] : []);
     this.dropBeforeWrite(gone, "pc", "list", { ids: joined, reason: "list" });
   }
 
   /** The account's listed rows whose keys a whole snapshot names as removed go, their sessions closed: what a read that widens nothing still does. */
-  dropListedRemoved(keys: readonly string[]): void {
-    const ids = keys.flatMap(key => this.joinedRows?.rowsByKey(key) ?? []).map(row => row.id);
-    if (ids.length) this.joinedRows?.removeRows(ids, "remove", id => this.closeAccountSessions(id));
+  dropListedRemoved(list: ListCommit): void {
+    if (list.account !== this.account() || !list.removed.length) return;
+    const removed = new Map(list.removed.map(row => [row.key, `${list.account}:${row.no}`]));
+    const gone = this.devices.filter(row => {
+      const marker = row.relay_public_key && removed.get(row.relay_public_key);
+      return marker && !(keepsPairingOnUnlist(row) && row.paired_over?.includes(marker));
+    });
+    const ids = (this.joinedRows?.rows() ?? []).filter(row => removed.has(row.key)).map(row => row.id);
+    this.keepOutNodesOfRecordDrop(gone);
+    this.dropBeforeWrite(gone, "pc", "list", { ids, reason: "remove" });
+    this.joinedRows?.rememberRemoved?.(list);
   }
 
   /** Whether the row `id` only waits for a whole read: its sign-in is put off, never refused as a removed device's. */
@@ -3798,7 +3805,11 @@ export class DeviceStore {
 
   /** A pairing of a key on this PC names the account removals it knew (`paired_over`), and stands over them (P13, T23). */
   private knowingRemovals(device: StoredDevice): StoredDevice {
-    if (this.evidence === null || device.relay_public_key === undefined || !pairedHere(device)) return device;
+    if (device.relay_public_key === undefined || !pairedHere(device)) return device;
+    if (this.evidence === null) {
+      const marker = this.joinedRows?.observedRemoval?.(device.relay_public_key);
+      return marker && keepsPairingOnUnlist(device) ? { ...device, paired_over: [marker] } : device;
+    }
     const over = this.evidence.pairedOver(device.relay_public_key);
     return over.length ? { ...device, paired_over: over } : device;
   }
