@@ -325,7 +325,7 @@ export class RelayTransport implements Transport {
           if (this.channel && this.channel.direct === undefined) this.probeBackoff = Math.min(this.probeBackoff * 2, 12);
           else if (this.channel) this.probeBackoff = 1;
         }).catch((failure: unknown) => this.failed(failure));
-        else this.failed(error);
+        else this.failed(error, true);
       },
     };
     let opened: { channel: RelayChannel; relay: string; candidates: readonly string[]; missed?: string };
@@ -650,9 +650,12 @@ export class RelayTransport implements Transport {
     return up;
   }
 
-  private failed(error: unknown): void {
+  private failed(error: unknown, carrierClosed = false): void {
     if (this.stopped) return;
-    if (!isFatalRelayError(error, this.options)) {
+    // A lost, already-open carrier also reports internal_error. Keep the app mounted for that reconnect;
+    // only an internal_error from an attempt to open a carrier can be a refusal to sign in.
+    const lostCarrier = carrierClosed && error instanceof MuxProtocolError && error.code === "internal_error";
+    if (lostCarrier || !isFatalRelayError(error, this.options)) {
       // an attempt the relay held for an absent PC was a wait, not a hammering: no growing pause
       // between such waits, so a PC back from a restart is reached within a second
       // (a hidden page keeps the growing pause: showing it again reconnects at once, through wake)
