@@ -1,7 +1,6 @@
 {
   "scripts/acceptance/first-run.ts": 1,
   "scripts/add-pc-more-relay-regression.ts": 1,
-  "scripts/app-web-connect.test.ts": 2,
   "scripts/application-paging-regression.ts": 1,
   "scripts/chat-browser-qa.ts": 1,
   "scripts/chat-fallback-browser-qa.ts": 4,

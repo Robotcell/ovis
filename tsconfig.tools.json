@@ -3,15 +3,23 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "references": [{ "path": "./shared/vendor/paseo-e2ee" }],
-  "include": ["scripts", "integrations", "site", "app/scripts"],
+  "references": [
+    {
+      "path": "./shared/vendor/paseo-e2ee"
+    }
+  ],
+  "include": [
+    "scripts",
+    "integrations",
+    "site",
+    "app/scripts"
+  ],
   "exclude": [
     "scripts/*.tmp.ts",
     "scripts/agent-lock-demo-regression.ts",
     "scripts/agents-sign-in-demo-regression.ts",
     "scripts/agy-chat-browser-qa.ts",
     "scripts/alert-sound-regression.ts",
-    "scripts/browser-evidence.test.ts",
     "scripts/build-cache.test.ts",
     "scripts/chat-greeting-demo-regression.ts",
     "scripts/chat-history-browser-qa.ts",
@@ -28,9 +36,6 @@
     "scripts/csp-violations.ts",
     "scripts/deep-link-demo-regression.ts",
     "scripts/demo-file-preview.ts",
-    "scripts/demo-first-message-detach.test.ts",
-    "scripts/demo-first-message.test.ts",
-    "scripts/demo-submit.test.ts",
     "scripts/device-security-demo-regression.ts",
     "scripts/docked-file-link-demo-regression.ts",
     "scripts/droplet-demo-regression.ts",
@@ -43,7 +48,6 @@
     "scripts/header-lens-switch-regression.ts",
     "scripts/held-rows-demo-regression.ts",
     "scripts/herdr-profiles-browser-qa.ts",
-    "scripts/install-binary.test.ts",
     "scripts/key-bar-customization-demo-regression.ts",
     "scripts/keyboard-viewport-demo-regression.ts",
     "scripts/keyboard-viewport-regression.ts",
@@ -55,7 +59,6 @@
     "scripts/notification-startup-regression.ts",
     "scripts/omo-plan-browser-regression.ts",
     "scripts/omp-store-layout-probe.ts",
-    "scripts/ovis-site-platform.test.ts",
     "scripts/ovis-site.test.ts",
     "scripts/pages-gate.test.ts",
     "scripts/palette-local-page-demo-regression.ts",
@@ -64,7 +67,6 @@
     "scripts/phone-setup.contract.test.ts",
     "scripts/pi-image-browser-qa.ts",
     "scripts/plan-chip-demo-regression.ts",
-    "scripts/plugin-launch.test.ts",
     "scripts/plugin-launch.ts",
     "scripts/plugin-link.test.ts",
     "scripts/plugin.test.ts",
@@ -86,20 +88,16 @@
     "scripts/security-summary-demo-regression.ts",
     "scripts/security-summary-demo-run.ts",
     "scripts/self-hosted-runner.test.ts",
-    "scripts/server-install.test.ts",
     "scripts/server-manifest.test.ts",
     "scripts/session-history-browser-qa.ts",
     "scripts/session-history-fixture.tsx",
     "scripts/settings-pages-demo-regression.ts",
     "scripts/settings-palette-search-demo-regression.ts",
     "scripts/settings-rows-demo-regression.ts",
-    "scripts/shell-deploy-workflow.test.ts",
-    "scripts/shell-preview-workflow.test.ts",
     "scripts/sidebar-declutter-demo-regression.ts",
     "scripts/sidebar-heads-demo-regression.ts",
     "scripts/skill-activity-browser-qa.ts",
     "scripts/sticky-modifiers-regression.ts",
-    "scripts/sw-navigation.test.ts",
     "scripts/tab-overflow-regression.ts",
     "scripts/tap-targets-demo-regression.ts",
     "scripts/terminal-bundled-mono-regression.ts",
@@ -121,7 +119,6 @@
     "scripts/ui-regression.ts",
     "scripts/ui-terminal-regression.ts",
     "scripts/usage-regression.ts",
-    "scripts/web-panel-mobile-regression.ts",
-    "scripts/with-bun.test.ts"
+    "scripts/web-panel-mobile-regression.ts"
   ]
 }
