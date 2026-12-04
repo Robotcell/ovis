@@ -1,7 +1,8 @@
-import { Suspense, useEffect, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, type ReactNode } from "react";
 import { useT } from "../lib/i18n.ts";
 import { clearFilesFolder } from "../lib/paletteFolders.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
+import { useFocusTrap } from "../lib/useFocusTrap.ts";
 import { RenderBoundary } from "./RenderBoundary.tsx";
 
 export type LazySurfaceMode = "docked" | "modal" | "page";
@@ -11,7 +12,8 @@ function useEscapeClose(onClose: (() => void) | undefined): void {
   useEffect(() => {
     if (!onClose) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // an IME's Escape cancels its candidate; WebKit can send it after compositionend, as key code 229
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       event.preventDefault();
       onClose();
     };
@@ -20,9 +22,21 @@ function useEscapeClose(onClose: (() => void) | undefined): void {
   }, [onClose]);
 }
 
-function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () => void }) {
+/** A modal fallback owns the keyboard as the dialog it stands for will: Tab stays inside until that dialog mounts. */
+function ModalFallback({ onClose, children }: { onClose?: () => void; children: ReactNode }) {
+  const surface = useFocusTrap<HTMLDivElement>(true);
+  return (
+    <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose?.(); }}>
+      <div ref={surface} className="modal" role="dialog" aria-modal="true" tabIndex={-1}>{children}</div>
+    </div>
+  );
+}
+
+function LazyLoadError({ mode, hidden, onClose }: { mode: LazySurfaceMode; hidden?: boolean; onClose?: () => void }) {
   const t = useT();
-  useEscapeClose(onClose);
+  // a hidden surface keeps its failure for when it is shown again
+  useEscapeClose(hidden ? undefined : onClose);
+  if (hidden) return null;
 
   const card = (
     <div className="error-state" role="alert">
@@ -36,11 +50,7 @@ function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () 
 
   if (mode === "docked") return <aside className="file-panel">{card}</aside>;
   if (mode === "page") return <main className="file-reader">{card}</main>;
-  return (
-    <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose?.(); }}>
-      <div className="modal">{card}</div>
-    </div>
-  );
+  return <ModalFallback onClose={onClose}>{card}</ModalFallback>;
 }
 
 function LazyLoading({ mode, hidden, onClose }: { mode: LazySurfaceMode; hidden?: boolean; onClose?: () => void }) {
@@ -63,11 +73,9 @@ function LazyLoading({ mode, hidden, onClose }: { mode: LazySurfaceMode; hidden?
     );
   }
   return (
-    <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose?.(); }}>
-      <div className="modal">
-        <p className="file-viewer-note" role="status">{t("Opening…")}</p>
-      </div>
-    </div>
+    <ModalFallback onClose={onClose}>
+      <p className="file-viewer-note" role="status">{t("Opening…")}</p>
+    </ModalFallback>
   );
 }
 
@@ -84,7 +92,7 @@ export function LazySurface({ mode, resetKey = null, hidden = false, onClose, ch
   children?: ReactNode;
 }) {
   return (
-    <RenderBoundary resetKey={resetKey} fallback={() => <LazyLoadError mode={mode} onClose={onClose} />}>
+    <RenderBoundary resetKey={resetKey} fallback={() => <LazyLoadError mode={mode} hidden={hidden} onClose={onClose} />}>
       <Suspense fallback={<LazyLoading mode={mode} hidden={hidden} onClose={onClose} />}>
         {children}
       </Suspense>
@@ -106,7 +114,15 @@ export function LazyFilesHost({ docked, covered, viewing, onClose, resetKey, chi
   children?: ReactNode;
 }) {
   usePhoneSheetBack(onClose, !viewing && !docked, false, true);
-  useEffect(() => () => clearFilesFolder(), []);
+  // StrictMode's dev replay runs this cleanup and the setup again at once: only a host still gone a task later closed
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => { if (!mounted.current) clearFilesFolder(); });
+    };
+  }, []);
   return (
     <LazySurface mode={docked ? "docked" : "modal"} hidden={docked && covered} onClose={onClose} resetKey={resetKey}>
       {children}

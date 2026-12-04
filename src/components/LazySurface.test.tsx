@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { act, createElement, useEffect, useState } from "react";
+import { act, createElement, StrictMode, useEffect, useState } from "react";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { lazyComponent } from "../lib/lazyChunk.ts";
 import { clearFilesFolder, requestFilesFolder, takeFilesFolder } from "../lib/paletteFolders.ts";
@@ -8,6 +8,8 @@ import { sameData } from "../lib/useMachineRoster.ts";
 import { LazyFilesHost, LazySurface } from "./LazySurface.tsx";
 
 let page: Page;
+const trapGlobals = ["HTMLElement", "Element"] as const;
+const savedTrapGlobals = new Map(trapGlobals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 
 async function waitUntil(condition: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + 2_000;
@@ -21,12 +23,18 @@ async function waitUntil(condition: () => boolean, what: string): Promise<void> 
 beforeEach(() => {
   page = openPage();
   Object.defineProperty(page.window.navigator, "languages", { configurable: true, value: ["en"] });
+  // the modal fallbacks' focus trap tells the opener by its class
+  for (const key of trapGlobals) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: page.window[key] });
   clearFilesFolder();
 });
 
 afterEach(async () => {
   clearFilesFolder();
   await page.close();
+  for (const [key, descriptor] of savedTrapGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete (globalThis as Record<string, unknown>)[key];
+  }
 });
 
 describe("LazySurface", () => {
@@ -101,6 +109,76 @@ describe("LazySurface", () => {
     expect(closed).toBe(1);
   });
 
+  test("an Escape that ends an IME composition leaves a loading modal surface open", async () => {
+    const Pending = lazyComponent(() => new Promise<() => null>(() => {}));
+    let closed = 0;
+    await page.render(createElement(SettingsProvider, null,
+      createElement(LazySurface, { mode: "modal", onClose: () => { closed++; } }, createElement(Pending)),
+    ));
+    await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", isComposing: true, cancelable: true })); });
+    await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", keyCode: 229, cancelable: true })); });
+    expect(closed).toBe(0);
+  });
+
+  test("a modal surface's loading and error states take the focus and keep Tab inside", async () => {
+    let rejectLoad!: (error: Error) => void;
+    const Failing = lazyComponent<object>(() => new Promise((_, reject) => { rejectLoad = reject; }));
+    const opener = page.window.document.createElement("button");
+    page.window.document.body.append(opener);
+    opener.focus();
+    const origError = console.error;
+    console.error = () => {};
+    try {
+      await page.render(createElement(SettingsProvider, null,
+        createElement(LazySurface, { mode: "modal", onClose: () => {} }, createElement(Failing)),
+      ));
+      const loading = page.container.querySelector('[role="dialog"][aria-modal="true"]');
+      expect(loading?.contains(page.window.document.activeElement)).toBe(true);
+      await act(async () => { rejectLoad(new TypeError("Failed to fetch dynamically imported module")); });
+      await waitUntil(() => page.container.querySelector('[role="alert"]') !== null, "lazy error alert");
+      const dialog = page.container.querySelector('[role="dialog"][aria-modal="true"]');
+      expect(dialog?.contains(page.window.document.activeElement)).toBe(true);
+      const buttons = [...dialog!.querySelectorAll("button")];
+      buttons.at(-1)!.focus();
+      await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Tab", cancelable: true })); });
+      expect(dialog?.contains(page.window.document.activeElement)).toBe(true);
+    } finally {
+      console.error = origError;
+      opener.remove();
+    }
+  });
+
+  test("a hidden surface whose chunk failed shows its error only once shown again", async () => {
+    const Broken = lazyComponent<object>(async () => { throw new TypeError("Failed to fetch dynamically imported module"); });
+    let closed = 0;
+    const surface = (hidden: boolean) => createElement(SettingsProvider, null,
+      createElement(LazySurface, { mode: "page", hidden, onClose: () => { closed++; } }, createElement(Broken)));
+    const origError = console.error;
+    console.error = () => {};
+    try {
+      await page.render(surface(true));
+      await act(async () => { await Broken.preload().catch(() => {}); });
+      await act(async () => {});
+      expect(page.container.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+      expect(closed).toBe(0);
+      await page.render(surface(false));
+      await waitUntil(() => page.container.querySelector('[role="alert"]') !== null, "error shown once visible");
+    } finally {
+      console.error = origError;
+    }
+  });
+
+  test("LazyFilesHost keeps an Open-in-Files path through StrictMode's effect replay", async () => {
+    const Pending = lazyComponent(() => new Promise<() => null>(() => {}));
+    requestFilesFolder("/srv/project", "pc-a");
+    await page.render(createElement(StrictMode, null, createElement(SettingsProvider, null,
+      createElement(LazyFilesHost, { docked: true, covered: false, viewing: false, onClose: () => {} }, createElement(Pending)),
+    )));
+    await act(async () => {});
+    expect(takeFilesFolder("pc-a")).toBe("/srv/project");
+  });
+
   test("a lazy component whose preload settled draws in its parent's first commit, with no loading state", async () => {
     const Loaded = lazyComponent(async () => () => createElement("p", { "data-loaded": "yes" }, "Settings"));
     await Loaded.preload();
@@ -121,6 +199,7 @@ describe("LazySurface", () => {
       createElement(LazyFilesHost, { docked: true, covered: false, viewing: false, onClose: () => {} }, createElement(Pending)),
     ));
     await page.render(null);
+    await act(async () => {});
     expect(takeFilesFolder("pc-a")).toBeNull();
   });
 });
