@@ -144,24 +144,6 @@ test("a future legacy timestamp cannot infer a re-pair over a subsequent local R
   expect(devices.match(pc.token)).toBeNull();
 });
 
-test.each([false, true])("an otherwise eligible legacy member answers It's me only without quarantine (quarantined=%s)", async quarantined => {
-  const now = Date.now();
-  const pc = await upgrade({ created: now + 2 * DAY });
-  const pending = await phone();
-  if (quarantined) await pc.start(offline).fixture.app.stop();
-  const wall = spyOn(Date, "now").mockReturnValue(now + 3 * DAY);
-  closes.push(() => wall.mockRestore());
-  pc.service.registerDevice(ACCOUNT, pc.device.publicKey, "Existing phone");
-  pc.service.registerDevice(ACCOUNT, pending.spki, "New phone");
-  const { devices, accountMailbox } = pc.start();
-  expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
-  const notice = devices.openNotices().find(entry => entry.key === pending.spki);
-  if (!notice?.row) throw new Error("Expected an open admission notice for the new phone");
-  expect(devices.sessionRow(pc.device.id)?.key).toBe(pc.device.publicKey);
-  expect(devices.itsMe(pc.device.id, notice.id, pc.device.publicKey)).toBe(!quarantined);
-  expect(devices.openNotices().some(entry => entry.id === notice.id)).toBe(quarantined);
-  expect(devices.failsClosed).toBe(false);
-});
 
 test("a real Step-1 sibling merge does not cost the PC its own offline legacy cookie", async () => {
   const local = await upgrade();

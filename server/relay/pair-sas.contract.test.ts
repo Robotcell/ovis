@@ -654,11 +654,10 @@ test("a drive account member through the relay admits a device by picking its di
   expect(registry.kind === "ok" && registry.devices.find((device) => device.label === "New phone")?.added_by).toBe(member.id);
 });
 
-test("a member's remote approval never lets in a key this PC holds back", async () => {
+test("a member's remote approval never lets in a key absent from the device list", async () => {
   const { f, member } = await accountFixture();
   const link = await signedIn(f, member);
   const { p, digits, request } = await accountComparison(f);
-  f.app.context.services.accountHolds.hold([p.publicKey]);
   await post(link, "/api/relay/pairing", { id: request.id, decision: "approve", digits });
   await confirm(p);
   expect(await sessionError(p)).toBe("auth_failed");

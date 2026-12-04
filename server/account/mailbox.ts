@@ -19,7 +19,7 @@ import type { AccountHolds } from "./holds.ts";
 import { UNPINNED_CLEAR } from "./pc-binding.ts";
 import type { UsedReport } from "../../shared/account-snapshot.ts";
 import { readSnapshot, type PageAnswer, type ReadOutcome, type SnapshotPorts } from "./snapshot-read.ts";
-import { applyAccountRecords, stageMailboxAdds, type AddGates, type RecordOutcome } from "./records.ts";
+import { applyAccountRecords, type AddGates, type RecordOutcome } from "./records.ts";
 
 /** The account service refused a PC route: its status and error code, when it named one. */
 export class AccountServiceRefusal extends Error {
@@ -140,7 +140,7 @@ function readPending(path: string | undefined): unknown[] | null {
   try { value = JSON.parse(readFileSync(path, "utf8")); } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
-  return Array.isArray(value) ? value : null;
+  return Array.isArray(value) ? value.filter(record => removedKey(record) !== null) : null;
 }
 
 function removedKey(record: unknown): string | null {
@@ -283,7 +283,7 @@ export class AccountMailbox {
   /** A list candidate meets the same enrollment, held-key and counted-removal checks as a signed add. */
   listHeld(key: string): boolean {
     const gates = this.gates("list");
-    return gates.enrolling() || gates.held(key);
+    return gates.held(key);
   }
 
   private dropSignerRemovals(key: string): void {
@@ -302,17 +302,17 @@ export class AccountMailbox {
    * What holds an add back here (docs/account.md, "Enrolling a PC"): the enrollment barrier, a waiting
    * remove for its key (whatever its signer), a held key, and a queue that is full or cannot be read.
    */
-  gates(source: "add" | "list" = "add"): AddGates {
+  gates(_source: "add" | "list" = "add"): AddGates {
     const removing = (key: string) => this.pendingError !== null || this.waiting().some(record => removedKey(record) === key && this.authorized(record));
     return {
-      enrolling: () => this.options.holds?.enrolling() ?? false,
-      held: (key, includeWaiting = true) => this.pendingError !== null || (includeWaiting && removing(key)) || (this.options.holds?.holds(key, source) ?? false),
+      enrolling: () => false,
+      held: (key, includeWaiting = true) => this.pendingError !== null || (includeWaiting && removing(key)),
       removing,
     };
   }
 
   /** Every add is held back here, whatever its key: the waiting records cannot be read, or removes were lost to a full queue. */
-  holdsEveryAdd(): boolean { return this.pendingError !== null || (this.options.holds?.full() ?? false); }
+  holdsEveryAdd(): boolean { return this.pendingError !== null; }
 
   /** The keys of the removes waiting here: /api/account/status lists them as `blocked`. */
   waitingRemoveKeys(): string[] {
@@ -503,7 +503,6 @@ export class AccountMailbox {
     const account = snapshot.account();
     const ports = snapshot.ports();
     if (account === null || ports === null) return empty;
-    let adds = 0;
     const used = snapshot.used?.();
     // the binding this read is for: a refusal answers for it alone, never for one made after it to the same account
     const binding = this.options.devices.serviceBinding();
@@ -522,11 +521,7 @@ export class AccountMailbox {
     let gone = false;
     let step2Off = false;
     try {
-      let staged: Awaited<ReturnType<typeof stageMailboxAdds>> = [];
       const outcome = await readSnapshot(async (cursor) => {
-        if (cursor.page === 0) {
-          staged = await stageMailboxAdds(this.pending);
-        }
         const page = await this.snapshotPage(account, cursor, used).catch((error: unknown) => {
           if (error instanceof AccountServiceRefusal && error.path === "/v1/pc/snapshot") {
             // A hidden 404 is ambiguous. Only the named refusal can excuse legacy catch-up.
@@ -543,23 +538,7 @@ export class AccountMailbox {
         // one a link bound lets more in only under the listing its rows were let in under, named by this read's own mailbox
         widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : pinned === undefined || named === pinned,
         narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot.removed.map((row) => row.key)); this.options.devices.narrowedRead(); },
-        commit: snapshot => {
-        ports.commit(snapshot);
-        const removed = new Set(snapshot.removed.map(row => row.key));
-        const eligible = new Set(snapshot.devices.filter(row => row.eligible && !removed.has(row.key)).map(row => row.key));
-        const settled = new Set<unknown>();
-        for (const add of staged) {
-          if (!eligible.has(add.key) || !this.pending.includes(add.value)) continue;
-          const result = add.commit(this.options.devices, snapshot.server_id, this.gates());
-          if (!waits(result)) settled.add(add.value);
-          if (result.outcome === "applied") adds++;
-        }
-        if (settled.size > 0) {
-          const pending = this.pending.filter((value) => !settled.has(value));
-          if (this.options.pendingPath) writePrivateState(this.options.pendingPath, pending);
-          this.pending = pending;
-        }
-      } });
+      });
       if (step2Off && !this.stopped) ports.step2Off?.();
       const devices = this.options.devices;
       // A PC stands in its account on the account's listing of it: once the account stops listing it, it leaves. One a
@@ -570,7 +549,7 @@ export class AccountMailbox {
       else if (outcome.committed) this.goneAccount = null;
       if (unlisted && !gone && ((binding !== null && devices.serviceBinding() === binding) || (linked !== null && devices.linkBinding() === linked && !devices.awaitsFirstListing()))) devices.clearAccountBinding("unlisted", "account");
       else if (outcome.committed && linked !== null && devices.linkBinding() === linked && typeof named === "string") devices.pinServiceListing(linked, named);
-      return { outcome, adds, whole: outcome.committed || step2Off || (switching && gone) };
+      return { outcome, adds: 0, whole: outcome.committed || step2Off || (switching && gone) };
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
       return empty;
@@ -915,7 +894,7 @@ export class AccountMailbox {
       if (pass.length === 0) break;
       for (let start = 0; start < pass.length; start += ACCOUNT_RECORDS_MAX) {
         const batch = pass.slice(start, start + ACCOUNT_RECORDS_MAX).filter((record) => early.includes(record));
-        const outcomes = await applyAccountRecords(this.options.devices, batch, serverId, Date.now(), { ...this.gates(), deferAdd: this.options.devices.opensAll() ? () => true : undefined });
+        const outcomes = await applyAccountRecords(this.options.devices, batch, serverId, Date.now(), this.gates());
         applied += outcomes.filter(({ outcome }) => outcome === "applied").length;
         const done = new Set(batch.filter((_record, index) => !waits(outcomes[index])));
         for (let index = early.length - 1; index >= 0; index--) {
@@ -935,6 +914,7 @@ export class AccountMailbox {
    * so the client hears the outcome is undecided and sends it again.
    */
   wait(record: unknown): boolean {
+    if (removedKey(record) === null) return false;
     const waiting = this.waiting();
     const text = JSON.stringify(record);
     if (waiting.some((kept) => JSON.stringify(kept) === text)) return true;
@@ -942,18 +922,7 @@ export class AccountMailbox {
     // again once the state is repaired, as apply() answers it (records.ts)
     if (this.pendingError !== null || this.options.devices.accountError !== null) return false;
     const next = [...this.pending, record];
-    // full: a waiting add makes room (it can come again); with none, the remove is undecided and its sender tries again
-    if (waiting.length >= PENDING_MAX) {
-      if (this.options.devices.opensAll() && removedKey(record) === null) return false;
-      const add = next.findIndex((kept) => removedKey(kept) === null);
-      if (add === -1) {
-        // nowhere to keep it: its key stays out of every add until a pairing here settles it
-        const key = removedKey(record);
-        if (key !== null) this.options.holds?.hold([key]);
-        return false;
-      }
-      next.splice(add, 1);
-    }
+    if (waiting.length >= PENDING_MAX) return false;
     // on disk first, with the ones a pull is retrying, so a stop (or a failed write) loses none of them
     if (this.options.pendingPath) writePrivateState(this.options.pendingPath, [...this.draining, ...next]);
     this.pending = next;
@@ -987,7 +956,7 @@ export class AccountMailbox {
     const retry = async () => { applied += await this.retry(early, identity.server_id); };
     /** On disk before any page that put a record here is acknowledged, so a stop never loses one. */
     const save = () => {
-      this.trim(early);
+      if (early.length + this.pending.length > PENDING_MAX) throw new Error("Too many pending removals to acknowledge the mailbox page");
       if (this.options.pendingPath) writePrivateState(this.options.pendingPath, [...early, ...this.pending]);
     };
     let complete = false;
@@ -1031,7 +1000,7 @@ export class AccountMailbox {
             return true;
           };
           const gates = this.gates();
-          const outcomes = await applyAccountRecords(this.options.devices, batch, identity.server_id, Date.now(), opensAll ? { ...gates, deferAdd: () => true } : gates, keep);
+          const outcomes = await applyAccountRecords(this.options.devices, batch, identity.server_id, Date.now(), gates, keep);
           applied += outcomes.filter(({ outcome }) => outcome === "applied").length;
           outcomes.forEach((outcome, index) => { if (waits(outcome)) keep(batch[index]); });
         }
@@ -1059,16 +1028,7 @@ export class AccountMailbox {
     return applied;
   }
 
-  private trim(early: unknown[]): void {
-    let over = early.length + this.pending.length - PENDING_MAX;
-    for (let index = 0; over > 0 && index < early.length;) {
-      if (removedKey(early[index]) === null) { early.splice(index, 1); over--; } else index++;
-    }
-    if (over <= 0) return;
-    // the latch is on disk before any remove is dropped: a failed write drops none
-    this.options.holds?.overflow();
-    early.splice(0, over);
-  }
+
 
   private post(path: string, body: unknown): Promise<Response> {
     return (this.options.fetch ?? fetch)(new Request(String(this.options.service) + path, {

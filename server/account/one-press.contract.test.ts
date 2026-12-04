@@ -378,6 +378,7 @@ test.each([
   expect(await pressOnce(now.app.context.services, "acct_1")).toEqual({ account: "acct_1" });
   expect(bindingOf(now.stateDir)).toMatchObject({ account: "acct_1", service: true, listing_id: expect.stringMatching(/^[0-9a-f]{32}$/) });
   expect(bindingOf(now.stateDir).listing_id).not.toBe(now.listing);
+  expect(now.app.context.services.accountRows?.rowsByKey(device.publicKey)).toHaveLength(1);
   expect(await accountOpen(now, serverId, device)).toBe("admitted");
 });
 
@@ -493,6 +494,8 @@ test.each([
 test("upgrade: while the service does not say, a device another device of the account approved waits, and a linked phone paired at the PC approves nothing for the account", async () => {
   const { f, serverId, mine, reopen } = await pcWithLocalPhone();
   const tablet = await phone();
+  f.account.registerDevice("acct_1", tablet.spki, "Tablet");
+  expect(await f.app.context.services.accountMailbox.readSnapshot()).toMatchObject({ committed: true });
   expect(await remoteJoin(f, serverId, await reopen(), tablet)).toBe("admitted");
   const approved = f.stored().find(row => row.relay_public_key === tablet.spki)!;
   expect(approved).toMatchObject({ member_approved_in: "acct_1" });
@@ -501,12 +504,11 @@ test("upgrade: while the service does not say, a device another device of the ac
   expect(bindingOf(now.stateDir)).toEqual({ account: "acct_1", bind_id: now.bindId, service: true });
   expect(await signIn(now, serverId, mine, [])).toBe("admitted");
   expect(await signIn(now, serverId, { id: approved.id, keys: tablet.keys, publicKey: tablet.spki })).toBe("account_unreachable");
-  expect([now.devices.catchingUp(mine.id), now.devices.catchingUp(mine.id, false), now.devices.catchingUp(approved.id)]).toEqual([false, true, true]);
   expect(now.devices.isAccountApprover(mine.id)).toBe(false);
   // once the service says, each is what it was
   f.account.saysListingAdmitted = true;
   await now.app.context.services.accountMailbox.pull();
-  expect([now.devices.catchingUp(mine.id, false), now.devices.catchingUp(approved.id), now.devices.isAccountApprover(mine.id)]).toEqual([false, false, true]);
+  expect(now.devices.isAccountApprover(mine.id)).toBe(true);
   expect(await signIn(now, serverId, { id: approved.id, keys: tablet.keys, publicKey: tablet.spki })).toBe("admitted");
 });
 
@@ -831,7 +833,7 @@ async function remoteJoin(f: Pc, serverId: string, approver: Awaited<ReturnType<
   return bounded(outcome.promise);
 }
 
-test("T56: the hour without a whole read keeps a phone that paired with this PC's own code and linked with the same key, and suspends what it may do for the account", async () => {
+test("a device-list outage does not suspend the local pairing of a linked phone", async () => {
   const f = await pc();
   const clock = new TestClock();
   f.devices.useClock(clock);
@@ -847,7 +849,7 @@ test("T56: the hour without a whole read keeps a phone that paired with this PC'
   expect(f.devices.isAccountApprover(paired.id)).toBe(true);
   f.account.opensAll = false;
   clock.advance(STALE_READ_MS);
-  expect(f.devices.isAccountApprover(paired.id)).toBe(false);
+  expect(f.devices.isAccountApprover(paired.id)).toBe(true);
   expect((await ask(open, "/api/health")).status).toBe(200);
   const again = await relayConnection(f);
   expect(await again.auth({ id: paired.id, keys: key.keys, publicKey: key.spki })).toMatchObject({ role: "drive" });
@@ -856,30 +858,6 @@ test("T56: the hour without a whole read keeps a phone that paired with this PC'
   expect(f.devices.isAccountApprover(paired.id)).toBe(true);
 });
 
-test("T56: the hour without a whole read keeps a phone that `ovis recover` admitted and that linked with the same key, and suspends what it may do for the account", async () => {
-  const f = await pc();
-  const clock = new TestClock();
-  f.devices.useClock(clock);
-  const key = await phone();
-  const { code } = f.devices.startAccountPairing("acct_1");
-  const redeemed = f.devices.redeemCode(code, "qr", key.spki);
-  if (!redeemed.ok) throw new Error("The recovered key did not reserve the code");
-  const waiting = f.devices.admitConfirmed({ codeId: redeemed.codeId, key: key.spki, label: "Phone", source: "recover", by: "alice" });
-  if (waiting === null) throw new Error("Recovery made no waiting row");
-  expect(f.devices.linkAccountKey(waiting.id, key.spki, key.spki, "acct_1", "", true)).toMatchObject({ id: waiting.id });
-  expect(f.devices.originOf(waiting.id)).toMatchObject({ from: "recover" });
-  await firstPairingRead(f);
-  const mine = { id: waiting.id, keys: key.keys, publicKey: key.spki };
-  const open = await relayConnection(f);
-  await open.auth(mine);
-  expect(f.devices.isAccountApprover(waiting.id)).toBe(true);
-  f.account.opensAll = false;
-  clock.advance(STALE_READ_MS);
-  expect(f.devices.isAccountApprover(waiting.id)).toBe(false);
-  expect((await ask(open, "/api/health")).status).toBe(200);
-  const again = await relayConnection(f);
-  expect(await again.auth(mine)).toMatchObject({ role: "drive" });
-});
 
 test("update: a removal from before the add-at-the-PC rule whose state folder takes no write does not keep the PC from starting, and counts no approval", async () => {
   const { f, serverId, remove } = await pcWithLocalPhone();
@@ -906,9 +884,11 @@ test("update: a removal from before the add-at-the-PC rule whose state folder ta
 test("listing confirmation: a join a member approves from afar makes no device while the listing cannot be confirmed", async () => {
   let offline = false;
   const { f, serverId, clock, reopen } = await pcWithLocalPhone({ accountFetch: async (req, svc) => offline && pathOf(req) === "/v1/pc/complete" ? new Response(null, { status: 503 }) : svc.fetch(req) });
+  const tablet = await phone();
+  f.account.registerDevice("acct_1", tablet.spki, "Tablet");
+  expect(await f.app.context.services.accountMailbox.readSnapshot()).toMatchObject({ committed: true });
   clock.advance(LISTING_CONFIRMED_MS);
   offline = true;
-  const tablet = await phone();
   // a comparison offers no account codes: the outage is an error of the PC's, not a decline
   expect(await remoteJoin(f, serverId, await reopen(), tablet)).toBe("internal_error");
   expect(f.stored().some(row => row.relay_public_key === tablet.spki)).toBe(false);
@@ -1093,8 +1073,8 @@ async function admitlessListing(f: Pc, serverId: string): Promise<void> {
 
 test("a PC a device's link just brought into the account stays in it while reads find no listing yet, then names its listing", async () => {
   const { f, again, list } = await pcJustLinked();
-  // the app signs in again before it has listed the PC: the read that sign-in starts, and the PC's own poll, find no listing
-  expect(await again()).toBe("internal_error");
+  // This phone already paired locally; it needs no account listing to use its local credential.
+  expect(await again()).toBe("admitted");
   await f.app.context.services.accountMailbox.pull();
   expect(f.devices.account()).toBe("acct_1");
   expect(f.devices.addAtPcRequired()).toBe(false);
@@ -1259,11 +1239,11 @@ test("an open LAN window cannot press", async () => {
   }
 });
 
-test("with the step-2 switch off the PC has no such route", async () => {
+test("the retired switch cannot turn off one-press PC admission", async () => {
   const f = await pc({ server: { accountOpensAll: false } });
   await setUpFor(f, "acct_1");
   const pressed = await press(f, "acct_1");
-  expect([pressed.status, pressed.body.error?.code]).toEqual([404, "not_found"]);
+  expect(pressed.body.error?.code).toBe("no_admission");
   expect(f.devices.account()).toBeNull();
 });
 
@@ -1306,6 +1286,9 @@ test.skipIf(process.platform !== "linux").each(["herdr-web-ui", "ovis"])("siblin
   const link = (id: string, key: string) => expect(devices.linkAccountKey(id, key, key, "acct_1")).not.toBeNull();
   link(plain.id, legacy.key.spki);
   const code = await phone(), localDigits = await phone(), memberDigits = await phone(), memberCode = await phone();
+  f.account.registerDevice("acct_1", memberDigits.spki, "Member digits");
+  f.account.registerDevice("acct_1", memberCode.spki, "Member code");
+  expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
   const coded = devices.pairRelay(devices.startPairing().code, "Local code", code.spki)!;
   link(coded.device.id, code.spki);
   // a code a member device started stands on the account's authority, not this PC's
@@ -1324,7 +1307,7 @@ test.skipIf(process.platform !== "linux").each(["herdr-web-ui", "ovis"])("siblin
   const screened = await bounded(admitted.promise);
   link(screened, proof.device.spki);
   expect(devices.originOf(digits.device.id)).toMatchObject({ from: "remote", how: "digits", by: null });
-  expect(devices.originOf(member.device.id)).toMatchObject({ from: "remote", how: "member", by: legacy.key.spki });
+  expect(devices.originOf(member.device.id)).toMatchObject({ from: "remote", how: "promoted", by: legacy.key.spki });
   await f.app.stop();
   const root = mkdtempSync(join(tmpdir(), "unlisting-siblings-"));
   try {
@@ -1413,51 +1396,7 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() === 0).each(["wri
   } finally { rmSync(root, { recursive: true, force: true }); writer.releaseLock(); }
 });
 
-test.skipIf(process.platform !== "linux")("under a lock, a start from the closed-copy folder keeps the screen-approved phone in both folders", async () => {
-  const screen = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = screen.writable.getWriter();
-  const f = await pc({ server: { desktopOwner: { input: screen.readable, write() {} } } });
-  await setUpFor(f, "acct_1");
-  await admitAt(f, "acct_1");
-  expect((await press(f, "acct_1")).status).toBe(200);
-  const proof = await provingDevice(f, await f.offerCode());
-  await proof.pending;
-  const approval = f.app.context.services.localConfirms!.pending().find(e => e.action.kind === "approve_key")!;
-  const admitted = Promise.withResolvers<string>();
-  proof.link.onFrame = frame => { if (frame.type === FrameType.AUTH_OK) admitted.resolve(frame.payload.device_id); };
-  await writer.write(new TextEncoder().encode(`${JSON.stringify({ approve: approval.id })}\n`));
-  const id = await bounded(admitted.promise);
-  expect(f.stored().find(row => row.id === id)).toMatchObject({ origin: { from: "pc" } });
-  f.app.context.services.safetyLog!.appendLock({ account: "acct_1" });
-  await f.app.stop();
-  const root = mkdtempSync(join(tmpdir(), "closed-copy-lock-"));
-  try {
-    const active = join(root, "herdr-web-ui"), sibling = join(root, "ovis");
-    cpSync(f.stateDir, active, { recursive: true });
-    // the closed copy is this PC's other folder: it holds the PC's relay identity, and a real start writes its rows
-    mkdirSync(join(sibling, "relay"), { recursive: true, mode: 0o700 });
-    cpSync(join(active, "relay", "identity.json"), join(sibling, "relay", "identity.json"));
-    const signIn = async (stateDir: string) => {
-      const app = createServer({ port: 0, hostname: "127.0.0.1", token: "", tailscaleOwner: null, registerBridge: false, sidecar: false,
-        stateDir, siblingStateDir: stateDir === active ? sibling : active, accountService: { url: "https://account.test", fetch: f.account.fetch } });
-      const closes: (() => void)[] = [];
-      try {
-        const session = await relayConnection({ app, stateDir, closes, close() {} });
-        return await session.auth({ id, keys: proof.device.keys, publicKey: proof.device.spki })
-          .then(async () => (await ask(session, "/api/devices")).status, () => 401);
-      } finally { for (const close of closes) close(); await app.stop(); }
-    };
-    const copy = (dir: string) => (JSON.parse(readFileSync(join(dir, "devices.json"), "utf8")) as { devices: { id: string; origin?: { from: string } }[] }).devices.find(row => row.id === id);
-    // the PC's own folder starts first, and its merge writes the closed copy into the sibling folder
-    const own = await signIn(active);
-    const fromCopy = await signIn(sibling);
-    const ownAgain = await signIn(active);
-    expect({ own, fromCopy, ownAgain, active: copy(active)?.origin?.from, sibling: copy(sibling) === undefined ? "gone" : copy(sibling)?.origin ?? "no origin" })
-      .toEqual({ own: 200, fromCopy: 200, ownAgain: 200, active: "pc", sibling: "no origin" });
-  } finally { rmSync(root, { recursive: true, force: true }); writer.releaseLock(); }
-});
-
-test.skipIf(process.platform !== "linux").each([false, true])("service unlisting keeps a locally paired linked phone through offline restart (locked: %s)", async locked => {
+test.skipIf(process.platform !== "linux")("service unlisting keeps a locally paired linked phone through offline restart", async () => {
   const screen = new TransformStream<Uint8Array, Uint8Array>();
   const writer = screen.writable.getWriter();
   const f = await pc({ server: { desktopOwner: { input: screen.readable, write() {} } } });
@@ -1480,7 +1419,6 @@ test.skipIf(process.platform !== "linux").each([false, true])("service unlisting
   await vouchFor(f, "acct_1", pairing.device);
   expect((await sendLink(pairing.link, await linkRecord(id, "acct_1", pairing.device))).status).toBe(200);
   expect(f.stored().find(d => d.id === id)).toMatchObject({ account: "acct_1", origin: { from: "pc" } });
-  const lock = locked ? f.app.context.services.safetyLog!.appendLock({ account: "acct_1" }).id : null;
   const removed = await f.account.fetch(new Request(`https://account.test/v1/pcs/${serverId}`, { method: "DELETE", headers: { authorization: `Bearer ${f.account.issueToken("acct_1")}` } }));
   expect(removed.status).toBe(204);
   await f.app.context.services.accountMailbox.readSnapshot();
@@ -1499,16 +1437,10 @@ test.skipIf(process.platform !== "linux").each([false, true])("service unlisting
     const pairedStatus = await signed.auth({ id, keys: pairing.device.keys, publicKey: pairing.device.spki })
       .then(async () => (await ask(signed, "/api/devices")).status, () => 401);
     expect({ pairedStatus, local: local.status, account: atClear?.account, linked: atClear?.linked_at,
-      stored: atClear?.id }).toEqual({ pairedStatus: 200, local: locked ? 403 : 200, account: undefined, linked: undefined, stored: id });
+      stored: atClear?.id }).toEqual({ pairedStatus: 200, local: 200, account: undefined, linked: undefined, stored: id });
     expect(offline.context.services.devices.accountError).toBeNull();
     const listed = await relayConnection({ stateDir: f.stateDir, app: offline, closes, close() {} });
     await expect(listed.auth({ id: listedId, keys: laptop.keys, publicKey: laptop.spki })).rejects.toThrow();
-    if (lock !== null) {
-      expect(await local.json()).toMatchObject({ error: { code: "locked" } });
-      expect(await (await fetch(`${base}/api/account/lock`)).json()).toMatchObject({ locked: lock, bound: false });
-      expect((await fetch(`${base}/api/account/unlock`, { method: "POST", headers: { origin: base, "x-herdr-machine": "1" },
-        body: JSON.stringify({ lock }) })).status).toBe(202);
-    }
   } finally { for (const close of closes) close(); await offline.stop(); writer.releaseLock(); }
 });
 

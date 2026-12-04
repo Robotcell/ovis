@@ -16,7 +16,6 @@ export const ACCOUNT_DEVICES_MAX = 100;
 /** Section 5: a row this PC saw no sign-in of for this many days expires here, whatever the service says. */
 /** T56: with no whole read for this long, every account-joined row waits for one again. */
 export const STALE_READ_MS = 60 * 60_000;
-export { EXPIRY_DAYS } from "./row-expiry.ts";
 
 const iso = (at: number): string => new Date(at).toISOString();
 const dayOf = (at: number): string => iso(at).slice(0, 10);
@@ -25,19 +24,21 @@ export class AccountDeviceStore implements AccountRowSource {
   readonly error: string | null;
   private readonly path: string;
   private file: DevicesFile;
+  private legacy: boolean;
   private readonly pendingDrops: JournalEntry[] = [];
   constructor(stateDir: string, private readonly serverId: string, private readonly ports: AccountRowPorts) {
     this.path = join(stateDir, ACCOUNT_DEVICES_FILE);
     const { file, error, foreign, legacy } = loadAccountDevices(this.path, serverId);
+    this.legacy = legacy === true;
     this.file = foreign ? CLEARED : { ...file, devices: file.devices.filter(row => !ports.heldByDevicesJson(row.key)) };
     this.error = error ?? (foreign ? ports.evidence?.strict ?? null : null);
     if (foreign && this.error === null) {
       for (const row of file.devices) {
         const reason = this.recoveryReason(row, file.account, ports.evidence);
-        if (reason !== null) ports.journal(this.dropEntry(row, file.account, reason));
+        if (reason !== null) ports.journal?.(this.dropEntry(row, file.account, reason));
       }
     }
-    if (this.error === null && (foreign || this.file.devices.length !== file.devices.length || (file.devices.length > 0 && legacy && this.file.devices.every(row => row.state === "live")))) this.write(this.file);
+    if (this.error === null && (foreign || this.file.devices.length !== file.devices.length)) this.write(this.file);
 
   }
 
@@ -78,7 +79,7 @@ export class AccountDeviceStore implements AccountRowSource {
     const kept = devices.filter(row => {
       const reason = this.recoveryReason(row, account, evidence, legacyRevoke);
       if (reason === null) return true;
-      this.ports.journal(this.dropEntry(row, account, reason));
+      this.ports.journal?.(this.dropEntry(row, account, reason));
       return false;
     });
     if (kept.length !== devices.length) this.write({ ...this.file, devices: kept });
@@ -96,7 +97,7 @@ export class AccountDeviceStore implements AccountRowSource {
     return { kind: "drop", row: row.id, key: row.key, account, no: row.origin.admit_no, reason, drop };
   }
 
-  removeRows(ids: readonly string[], reason: Exclude<DropReason, "list">, close?: (id: string) => void): void {
+  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void): void {
     this.usable();
     if (this.detach(this.file.devices.filter(row => ids.includes(row.id)), reason, close).length) this.write(this.file);
   }
@@ -140,15 +141,18 @@ export class AccountDeviceStore implements AccountRowSource {
       return { ...rest, state: "live" as const, hold_until: null };
     });
     const present = new Set(retained.map(row => row.key));
-    const added = eligible.filter(entry => !present.has(entry.key)).slice(0, Math.max(0, ACCOUNT_DEVICES_MAX - retained.length));
+    // A mailbox remove may already have cut a row from this version. Re-reading identical service state cannot restore it.
+    const unchangedVersion = !this.legacy && this.file.account === list.account && this.file.snapshot !== null && this.file.version === list.version;
+    const added = unchangedVersion ? [] : eligible.filter(entry => !present.has(entry.key)).slice(0, Math.max(0, ACCOUNT_DEVICES_MAX - retained.length));
     const rows = added.map(entry => this.newRow(entry));
     for (const [index, row] of rows.entries()) {
       const entry = added[index]!;
-      this.ports.journal({ kind: "admit", key: row.key, row: row.id, account: list.account, no: row.origin.admit_no, label: row.label,
+      this.ports.journal?.({ kind: "admit", key: row.key, row: row.id, account: list.account, no: row.origin.admit_no, label: row.label,
         two_step: entry.two_step ?? "unknown", ...(entry.provider === undefined ? {} : { provider: entry.provider }) });
     }
     const devices = [...retained, ...rows];
     this.write({ account: list.account, version: list.version, snapshot: list.snapshot, devices });
+    this.legacy = false;
     return { admitted: added.map(entry => entry.key), dropped };
   }
 
@@ -183,7 +187,7 @@ export class AccountDeviceStore implements AccountRowSource {
 
   private write(next: DevicesFile): void {
     for (let entry = this.pendingDrops[0]; entry; entry = this.pendingDrops[0]) {
-      this.ports.journal(entry);
+      this.ports.journal?.(entry);
       this.pendingDrops.shift();
     }
     // A pre-upgrade hold or expired row is not evidence of current eligibility. Keep its state until a whole read replaces it.

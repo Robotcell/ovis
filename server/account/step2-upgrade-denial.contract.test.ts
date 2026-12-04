@@ -215,34 +215,3 @@ test.skipIf(!available).each(["hold", "expired", "service-off", "live"] as const
     }
   }, 15_000,
 );
-
-test.skipIf(!available).each(["hold", "expired", "frozen"] as const)(
-  "an owner sees a pending Not me only from a live member: %s", async standing => {
-    const pc = await fixture("original", "listed");
-    pc.omit(pc.victim.spki);
-    const app = pc.start();
-    const now = Date.now();
-    const wall = spyOn(Date, "now").mockReturnValue(now);
-    try {
-      pc.connect();
-      const { devices, accountMailbox } = app.context.services;
-      expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
-      if (standing !== "hold") wall.mockReturnValue(now + JOIN_HOLD_MS + 1);
-      if (standing === "expired") {
-        wall.mockReturnValue(now + 61 * day);
-        expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
-      }
-      if (standing === "frozen") {
-        expect(app.context.services.safetyLog?.append({ got: "snapshot", record: {
-          v: 1, kind: "freeze", id: `f:${"c".repeat(64)}`, account: ACCOUNT, target: pc.owner.spki,
-          after: 1, signer: "service", signed_at: new Date(now).toISOString(), signature: "",
-        } }).outcome).toBe("applied");
-      }
-      expect((await devices.applyBlock(pc.record, "mailbox")).outcome).toBe("refused");
-      expect([...devices.pendingNotMeRows()]).toEqual([]);
-    } finally {
-      wall.mockRestore();
-      await app.stop();
-    }
-  }, 15_000,
-);

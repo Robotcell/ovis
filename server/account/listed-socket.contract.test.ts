@@ -37,10 +37,10 @@ async function listedSocketPc() {
   return { pc, services, device, service, member, serverId };
 }
 
-test.each(["lock", "removal", "failed deny"] as const)(
+test.each(["removal", "failed deny"] as const)(
   "a live listed drive row receives machine events; %s closes its socket with 1008", async change => {
     const { pc, services, device, service, member, serverId } = await listedSocketPc();
-    const { core, devices, safetyLog, accountMailbox } = services;
+    const { core, devices, accountMailbox } = services;
     const link = await relayConnection(pc, { serverId, websocket: core.socketHandlers });
     expect((await link.auth(device, [ACCOUNT_OPENS_ALL_FEATURE])).role).toBe("drive");
     const socket = link.openSocket();
@@ -49,10 +49,6 @@ test.each(["lock", "removal", "failed deny"] as const)(
     socket.send({ type: "machine-events", enabled: true });
     expect((await socket.until(message => message.type === "machine-event")).type).toBe("machine-event");
     switch (change) {
-      case "lock":
-        expect(safetyLog?.appendLock({ account: ACCOUNT })).toMatchObject({ outcome: "applied" });
-        devices.endUnlockedRows();
-        break;
       case "removal":
         service.removeDevice(ACCOUNT, device.publicKey);
         expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
@@ -77,12 +73,3 @@ test.each(["lock", "removal", "failed deny"] as const)(
     expect(await bounded(Promise.race([retry.auth(device, [ACCOUNT_OPENS_ALL_FEATURE]), retry.serverError]))).toBe("auth_failed");
   },
 );
-
-test("a held listed device cannot open a drive event stream", async () => {
-  const { fixture, device, serverId } = await createListedPc(close => closes.push(close));
-  const { devices, core } = fixture.app.context.services;
-  expect(devices.has(device.id)).toBe(true);
-  expect(devices.canDrive(device.id)).toBe(false);
-  const link = await relayConnection(fixture, { serverId, websocket: core.socketHandlers });
-  expect(await bounded(Promise.race([link.auth(device, [ACCOUNT_OPENS_ALL_FEATURE]), link.serverError]))).toBe("held");
-});

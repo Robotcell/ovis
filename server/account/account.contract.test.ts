@@ -15,7 +15,7 @@ import { AccountIntroductions, INTRODUCTION_TTL_MS } from "./introductions.ts";
 import { exportPublicKey, generateKeyPair, importPublicKey } from "../../shared/relay-e2ee.ts";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { deriveServerId } from "../../shared/relay-server-proof.ts";
-import { applyAccountRecords, applyEnrollment } from "./records.ts";
+import { applyAccountRecords } from "./records.ts";
 import { createServer } from "../index.ts";
 import { pullForRefusedSignIn } from "../relay/refused-signin.ts";
 import { privateStateFs } from "../private-state.ts";
@@ -99,12 +99,10 @@ test("flag off: an unkept removal does not mask an unknown enrollment signer", a
   const stranger = await accountKey();
   const key = (await accountKey()).spki;
   const records = [await remove(stranger, key), await add(stranger, key)] as const;
-  const results = await applyEnrollment(devices, records, SERVER_ID, {
-    gates: { enrolling: () => false, held: () => false }, wait: () => false, settle: async () => {},
-  });
+  const results = await applyAccountRecords(devices, records, SERVER_ID, Date.now(), undefined, () => false);
   expect(results).toEqual([
     { id: records[0].id, outcome: "refused", code: "account_unavailable" },
-    { id: records[1].id, outcome: "refused", code: "signer_not_member" },
+    { id: records[1].id, outcome: "refused", code: "record_invalid" },
   ]);
 });
 

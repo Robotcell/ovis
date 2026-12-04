@@ -1,0 +1,154 @@
+/** One-time transition from the PC's old account policy to a snapshot cache plus local Revokes. */
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { parseAccountDevicesFile } from "../../shared/account-snapshot.ts";
+import { isAccountKeyEncoding, isIsoTime } from "../../shared/account-records.ts";
+import { parseTombstones, readDeviceRegistry, type AccountTombstone } from "../devices.ts";
+import { isJsonObject } from "../http.ts";
+import { privateStateRefusal, writePrivateState } from "../private-state.ts";
+import { blockMade, localRevokeId, parseEvidence } from "./removal-evidence.ts";
+
+const RETIRED = ["account-log.json", "account-log-overflowed.json", "account-order.json", "account-held.json",
+  "account-enrolling.json", "account-removed.json", "device-journal.json", "account-handed-lifts.json", "account-approval.json"];
+
+function saved(dir: string, name: string): unknown {
+  const path = join(dir, name);
+  if (!existsSync(path)) return undefined;
+  const unsafe = privateStateRefusal(path, process.platform, process.getuid?.(), false);
+  if (unsafe !== null) throw new Error(unsafe);
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function previousJournal(dir: string): unknown {
+  try { return saved(dir, "device-journal.json"); }
+  catch { return undefined; } // A retired activity log is not an admission store.
+}
+
+function tombs(doc: unknown, name = "account-tombstones.json"): AccountTombstone[] {
+  if (doc === undefined) return [];
+  const rows = parseTombstones(doc);
+  if (rows === null || rows.some(row => row.record_id === "local" && (!isIsoTime(row.removed_at) || !isAccountKeyEncoding(row.key)))) throw new Error(`Cannot migrate this PC's local Revokes: cannot read ${name}`);
+  return rows;
+}
+
+function restored(doc: unknown): Set<string> {
+  if (!isJsonObject(doc) || doc.restored === undefined) return new Set();
+  if (!Array.isArray(doc.restored) || !doc.restored.every(id => typeof id === "string" && /^[0-9a-f]{32}$/.test(id))) throw new Error("Cannot read the PC's re-pairing history");
+  return new Set(doc.restored);
+}
+
+const stamp = (row: AccountTombstone) => localRevokeId(row.key, row.account, row.removed_at);
+
+/** Forget only the exact Revokes that a re-pair on this PC observed, not a new Revoke in its sibling. */
+export function saveLocalRevokes(dir: string, rows: readonly AccountTombstone[], repaired?: string): void {
+  const prev = saved(dir, "account-tombstones.json");
+  const ended = restored(prev);
+  if (repaired !== undefined) for (const row of tombs(prev)) if (row.key === repaired && row.record_id === "local") ended.add(stamp(row));
+  writePrivateState(join(dir, "account-tombstones.json"), { v: 2, tombstones: rows, restored: [...ended] });
+}
+
+/** This is independent of devices.json: even a damaged sibling registry must not mask a sound local Revoke. */
+export function mergeLocalRevokes(active: string, sibling: string): string | null {
+  try {
+    const mine = saved(active, "account-tombstones.json"), other = saved(sibling, "account-tombstones.json");
+    const ended = new Set([...restored(mine), ...restored(other)]);
+    const rows = new Map<string, AccountTombstone>();
+    for (const row of [...tombs(mine), ...tombs(other)]) {
+      if (row.record_id !== "local") continue;
+      const id = stamp(row);
+      if (!ended.has(id)) rows.set(id, row);
+    }
+    if (rows.size || ended.size) writePrivateState(join(active, "account-tombstones.json"), { v: 2, tombstones: [...rows.values()], restored: [...ended] });
+    return null;
+  } catch (error) { return `Cannot merge local Revokes: ${error instanceof Error ? error.message : String(error)}`; }
+}
+
+function cleanup(dir: string): void {
+  for (const name of RETIRED) {
+    try { rmSync(join(dir, name), { force: true }); } catch { /* The running server never reads retired files. */ }
+  }
+}
+
+/** Never delete the sole copy of a local revocation. On failure the caller can start, but not grant from this folder. */
+export function migrateAccountState(dir: string): string | null {
+  try {
+    if (!["account-tombstones.json", "account-tombstones.pending.json", "account-devices.json", ...RETIRED].some(name => existsSync(join(dir, name)))) return null;
+    const canonical = saved(dir, "account-tombstones.json");
+    const migrated = isJsonObject(canonical) && canonical.v === 2;
+    const pending = saved(dir, "account-tombstones.pending.json");
+    if (migrated && pending === undefined && !existsSync(join(dir, "account-removed.json"))) {
+      tombs(canonical); cleanup(dir); return null;
+    }
+    const projected = [...tombs(canonical), ...tombs(pending, "account-tombstones.pending.json")];
+    const old = saved(dir, "account-removed.json");
+    const evidence = old === undefined ? undefined : parseEvidence(old);
+    const localHistory = isJsonObject(old) && (old.revokes !== undefined || old.unrevokes !== undefined)
+      ? parseEvidence({ v: 1, markers: [], revokes: old.revokes, unrevokes: old.unrevokes }) : undefined;
+    // A malformed policy file with *local revocation entries* must not be discarded without converting them.
+    if (localHistory === null) {
+      throw new Error("Cannot read the previous local Revoke records");
+    }
+    const ended = new Set([...restored(canonical), ...(localHistory?.unrevokes.map(entry => entry.revoke) ?? [])]);
+    const local = new Map<string, AccountTombstone>();
+    const removed = new Map<string, Set<string>>();
+    const remove = (account: string, key: string) => { const keys = removed.get(account) ?? new Set<string>(); keys.add(key); removed.set(account, keys); };
+    for (const item of projected) {
+      if (item.record_id === "local") {
+        if (!ended.has(localRevokeId(item.key, item.account, item.removed_at))) local.set(item.key, item);
+      } else if (!blockMade(item.records)) remove(item.account, item.key);
+    }
+    // An account tombstone shadowed the PC's local one. The latter still stands until a re-pair names that Revoke.
+    for (const record of localHistory?.revokes ?? []) if (!ended.has(record.id)) {
+      if (!isAccountKeyEncoding(record.key)) throw new Error("Cannot identify a key revoked on this PC");
+      local.set(record.key, { key: record.key, account: record.account ?? "", record_id: "local", removed_at: record.at });
+    }
+    for (const marker of evidence?.markers ?? []) if (marker.removals.some(item => !blockMade(item.records))) remove(marker.account, marker.key);
+    // A damaged old journal cannot confer account access. Its terminal row removals are only relevant to old paired rows.
+    const journal = migrated ? undefined : previousJournal(dir);
+    const last = new Map<string, string>();
+    if (isJsonObject(journal) && Array.isArray(journal.entries)) for (const entry of journal.entries) {
+      if (isJsonObject(entry) && typeof entry.row === "string" && typeof entry.kind === "string") last.set(entry.row, entry.kind);
+    }
+    const endedRow = (id: string) => last.get(id) === "remove" || last.get(id) === "drop";
+    const registry = readDeviceRegistry(join(dir, "devices.json"), false);
+    if (registry.kind === "bad" && [...last.values()].some(kind => kind === "remove" || kind === "drop")) {
+      throw new Error("Cannot finish a journalled local removal until devices.json is readable");
+    }
+    if (registry.kind === "ok") {
+      const devices = registry.devices.filter(row => !endedRow(row.id) && !(row.relay_public_key && (local.has(row.relay_public_key)
+        || (row.account !== undefined && removed.get(row.account)?.has(row.relay_public_key)))));
+      if (devices.length !== registry.devices.length) writePrivateState(join(dir, "devices.json"), {
+        gate_closed_at: registry.gateClosedAt ?? registry.devices[0]?.created_at ?? new Date().toISOString(), devices,
+        ...(registry.placeholder ? { placeholder: true } : {}),
+      });
+    }
+    const cache = saved(dir, "account-devices.json");
+    if (cache !== undefined) {
+      const file = parseAccountDevicesFile(cache);
+      const devices = file.devices.filter(row => row.state === "live" && !endedRow(row.id) && !local.has(row.key)
+        && !(file.account && removed.get(file.account)?.has(row.key)));
+      const awaiting = file.devices.some(row => row.state !== "live");
+      // An incomplete Revoke all still needs the original identifiers, even for an old held/expired row.
+      if (existsSync(join(dir, "revoke-all.json"))) {
+        // A signed remove is written before the cache replacement. A later Revoke all did not include that detached key.
+        const prior = new Set(tombs(pending).filter(row => row.record_id !== "local" && row.account === file.account).map(row => row.key));
+        if (file.devices.some(row => prior.has(row.key))) writePrivateState(join(dir, "account-devices.json"), { ...file, v: 1,
+          devices: file.devices.filter(row => !prior.has(row.key)) });
+      } else {
+        if (awaiting || devices.length !== file.devices.length) {
+          // Do not turn a legacy held row into an offline credential. A complete read of the same service version may grant it.
+          writePrivateState(join(dir, "account-devices.json"), { ...file, v: 1,
+            devices: file.devices.filter(row => !endedRow(row.id) && !local.has(row.key) && !(file.account && removed.get(file.account)?.has(row.key))) });
+        } else writePrivateState(join(dir, "account-devices.json"), { ...file, v: 2,
+          devices: devices.map(({ state: _s, hold_until: _h, approval: _a, ...row }) => row) });
+      }
+    }
+    // Last durable write is the migration marker. Undeletable legacy evidence cannot recreate a cleared Revoke later.
+    writePrivateState(join(dir, "account-tombstones.json"), { v: 2, tombstones: [...local.values()], restored: [...new Set([...ended, ...restored(canonical)])] });
+    if (pending !== undefined) rmSync(join(dir, "account-tombstones.pending.json"), { force: true });
+    cleanup(dir);
+    return null;
+  } catch (error) {
+    return `Local Revoke migration in ${dir} did not finish: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}

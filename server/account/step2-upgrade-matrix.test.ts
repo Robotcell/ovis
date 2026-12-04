@@ -162,14 +162,10 @@ test.skipIf(!available).each(cells)("boot=%s folders=%s clock=%s history=%s", as
   }
 
   if (history === "saved-step2-off") {
-    service.opensAll = true;
-    const optedOut = start(true);
-    try {
-      if (clock === "normal") expect(await optedOut.context.services.accountMailbox.readSnapshot()).toMatchObject({ committed: true });
-      service.opensAll = false;
-      service.reportsStep2Off = true;
-      await optedOut.context.services.accountMailbox.readSnapshot();
-    } finally { await optedOut.stop(); }
+    // Persist the bit the previous version wrote, not a feature toggle on the server under test.
+    const upgradedState = start(false);
+    await upgradedState.stop();
+    PcAccountState.open(active).setServiceStep2Off(true);
     expect(PcAccountState.open(active).serviceStep2Off()).toBe(true);
   } else if (history === "rollback-pair") {
     const activating = start(false);
@@ -186,12 +182,12 @@ test.skipIf(!available).each(cells)("boot=%s folders=%s clock=%s history=%s", as
     await first.stop();
   }
   service.registerDevice(ACCOUNT, newcomer.spki, "Eligible newcomer");
-  service.opensAll = history !== "saved-step2-off";
+  service.opensAll = true;
   const upgraded = start(boot === "online");
   const closes: (() => void)[] = [];
   try {
     const { accountMailbox, devices } = upgraded.context.services;
-    const shouldAdmit = boot === "online" && history !== "saved-step2-off";
+    const shouldAdmit = boot === "online";
     const reconciled = boot === "online" ? await accountMailbox.readSnapshot() : null;
     const credentials = Object.fromEntries(await Promise.all(Object.entries(cookies).map(async ([label, token]) =>
       [label, await credentialStatus(upgraded.port, token)])));
@@ -433,7 +429,7 @@ test.skipIf(!available).each(["release-default", "release-opt-in", "head-off-on"
         if (history === "head-off-on") setFlag("0");
         const off = history === "head-off-on" ? start() : startRelease(stateDir, { accountOpensAll: undefined });
         try {
-          expect(off.context.services.devices.opensAll()).toBe(false);
+          expect(off.context.services.devices.opensAll()).toBe(history === "head-off-on");
           expect(await credentialStatus(off.port, surviving)).toBe(200);
           offOrRollback = localPhone(off, "Paired while Step 2 is off", Date.now());
           expect(await credentialStatus(off.port, offOrRollback)).toBe(200);
@@ -529,7 +525,7 @@ test.skipIf(!available).each(bindingCells)("PC binding history=%s snapshot=%s", 
     expect(devices.account()).toBe(expected);
     expect(await credentialStatus(restarted.port, credential)).toBe(200);
     expect(devices.sessionRow(newcomerId)).toBeNull();
-    expect(existsSync(join(stateDir, ACCOUNT_DEVICES_FILE))).toBe(false);
+    expect(restarted.context.services.accountRows?.rows()).toEqual([]);
   } finally {
     await restarted.stop();
     rmSync(stateDir, { recursive: true, force: true });

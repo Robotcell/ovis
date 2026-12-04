@@ -3,7 +3,7 @@ import type { DeviceConnection, PairedDevice } from "../../shared/protocol.ts";
 import { handleDeviceRequest } from "../devices.ts";
 import { relayConnection } from "../relay/test-helpers.ts";
 import { JOIN_HOLD_MS } from "./join-hold.ts";
-import { ACCOUNT, createListedPc } from "./listed-pc.test-helpers.ts";
+import { createListedPc } from "./listed-pc.test-helpers.ts";
 import { ask } from "./pairing.test-helpers.ts";
 
 const closes: (() => void)[] = [];
@@ -72,16 +72,6 @@ test("device list still shows a snapshot-admitted key after 61 days without use"
   finally { clock.mockRestore(); }
 });
 
-test("an account-joined row that cannot sign in here (lock) is not listed as a usable device", async () => {
-  const pc = await listedPc();
-  const { device } = pc;
-  const { safetyLog, accountRows } = pc.fixture.app.context.services;
-  expect((await handlerList(pc)).some(row => row.id === device.id)).toBe(true);
-  expect(safetyLog?.appendLock({ account: ACCOUNT })).toMatchObject({ outcome: "applied" });
-  // still in account-devices.json, but stale here: the list leaves it out rather than show it as one that gets in
-  expect(accountRows?.row(device.id)).not.toBeNull();
-  expect((await handlerList(pc)).some(row => row.id === device.id)).toBe(false);
-});
 
 test("the PC's own window renames and revokes an account-joined row by its id, through the routes every row uses", async () => {
   const pc = await listedPc();

@@ -16,20 +16,18 @@ import { join } from "node:path";
 import { compareAdmission, isRowOrigin, legacyOrigin, type RowOrigin } from "./account/admission-order.ts";
 import { type AccountBinding, type AccountClear, type ClearReason, PcAccountState } from "./account/pc-binding.ts";
 import { isAccountId } from "../shared/pc-invite.ts";
-import { unusedUntil } from "./account/row-expiry.ts";
 import type { LiftCause, SafetyGot, SafetyLog } from "./account/safety-log.ts";
 import { blockMade, type RemovalEvidence } from "./account/removal-evidence.ts";
 import { rowDrop } from "./account/row-drop-evidence.ts";
+import { saveLocalRevokes } from "./account/legacy-state.ts";
 import { RevokeAllIntent } from "./account/revoke-all-intent.ts";
 import type { RecoveryCandidate, RecoveryReleases } from "./account/recovery.ts";
 import { endedJournalRows, type DeviceJournal, type JournalEntry, type JournalInput } from "./account/device-journal.ts";
 import type { AccountOrder, LiftOrder } from "./account/account-order.ts";
-import type { AccessAnswer, AccountRow, AccountRowSource } from "./account/account-devices.ts";
+import type { AccessAnswer, AccountRow, AccountRowSource, ListCommit } from "./account/account-devices.ts";
 import type { CatchUpGate } from "./account/catch-up-gate.ts";
 import { accountOpensAll, type DeviceNotice, type NoticeReplay } from "../shared/account-devices-api.ts";
 import { accountDeviceId, AccountRecordError, isDeviceSafetyRecord, isIsoTime, parseAccountRecord, parseSafetyRecord, verifySafetyRecord, type AddRecord, type DeviceLiftRecord, type RemoveRecord, type SafetyRecord } from "../shared/account-records.ts";
-import { PromotedHolds } from "./account/promoted-holds.ts";
-import { mayEndHold, type Sayer } from "./account/join-hold.ts";
 import { refuseBlock } from "./account/block-receipt.ts";
 import type { BlockReceipt } from "../shared/account-devices-api.ts";
 import { verifyRelayProof } from "./relay/auth-proof.ts";
@@ -483,7 +481,7 @@ export function folderTombstones(dir: string): AccountTombstone[] {
 
 /** The same file shape for startup recovery, without opening a DeviceStore. */
 export function parseTombstones(value: unknown): AccountTombstone[] | null {
-  if (!isJsonObject(value) || value.v !== 1 || !Array.isArray(value.tombstones)
+  if (!isJsonObject(value) || (value.v !== 1 && value.v !== 2) || !Array.isArray(value.tombstones)
     || !value.tombstones.every((t) => isJsonObject(t) && typeof t.key === "string" && typeof t.account === "string"
       && typeof t.record_id === "string" && typeof t.removed_at === "string" && (t.records === undefined || Array.isArray(t.records)))) return null;
   return value.tombstones as AccountTombstone[];
@@ -680,9 +678,6 @@ export class DeviceStore {
   private readonly safety: SafetyLog | null;
   private accountOrder: AccountOrder | null = null;
   private joinedRows: AccountRowSource | null = null;
-  private readonly promotedHolds = new PromotedHolds((key) => this.admits(key), (row) => {
-    if (this.opensAll()) this.releasePromoted(row);
-  });
   private catchUp: CatchUpGate | null = null;
   private releases?: RecoveryReleases;
   private readonly pc: PcAccountState | null;
@@ -750,7 +745,7 @@ export class DeviceStore {
     }
     // the tombstone files' own repair asks only whether they could be read: a strict safety log is a separate refusal
     // a Revoke all that stopped half way is finished before anything is served, whatever else could not be read (P8, T41)
-    this.revokeAllIntent = this.evidence === null ? null : new RevokeAllIntent(stateDir, this.revokeAllRows());
+    this.revokeAllIntent = this.evidence || (this.pc && this.joinedRows) ? new RevokeAllIntent(stateDir, this.revokeAllRows()) : null;
     if (this.evidence) this.journal?.checkRowReceipts(this.evidence.rowDrops);
     if (this.journal?.strict || this.evidence?.strict) return;
     // an account registry that will not read is not empty: every intent stays and nothing is written until it reads
@@ -955,7 +950,7 @@ export class DeviceStore {
   /** Whether this row has expired or is denied, even if its own removal write has not happened yet. */
   private stale(device: StoredDevice): boolean {
     const before = device.before_move;
-    if (this.carriedListedExpired(device)) return true;
+    if (this.pc !== null && this.evidence === null && this.tombstones.some(t => t.record_id === "local" && t.key === device.relay_public_key)) return true;
     // while a lock stands only a row confirmed on this PC's screen gets in, whether or not its teardown ran (P11, T46)
     // a row whose last journal entry removed it is out, whether or not the start could finish that removal (P24)
     if (this.failedRows.has(device.id) || (device.relay_public_key !== undefined && this.failedDenies.has(device.relay_public_key))) return true;
@@ -966,15 +961,6 @@ export class DeviceStore {
         && tombstoneApplies(t, before)
         && (device.untrusted_created_at === device.created_at || !pairedHere(device) || this.later(t.removed_at, device.created_at, true)));
     return tombstoned || (this.evidence !== null && (this.lockHeld.has(device.id) || this.journalEnded(device.id) || this.coveredByEvidence(device) || (this.safety?.inForce.locked === true && !this.screenApproved(device))));
-  }
-
-  private carriedListedExpired(device: StoredDevice, now = Date.now()): boolean {
-    const before = device.before_move;
-    if (before?.listed !== true) return false;
-    const originalDay = before.last_signin_day ?? before.origin_day ?? (device.origin?.at ?? device.created_at).slice(0, 10);
-    // Sibling registry merges already keep the latest last_seen_at.
-    const seen = isIsoTime(device.last_seen_at) ? device.last_seen_at.slice(0, 10) : originalDay;
-    return !(unusedUntil(seen > originalDay ? seen : originalDay) > now);
   }
 
   get accountError(): string | null {
@@ -1095,7 +1081,7 @@ export class DeviceStore {
   private admissionVerdict(key: string | undefined, proof: ConfirmProof | "list" | "legacy_credential" | undefined, options?: { pairingHere?: boolean; retainedRow?: StoredDevice }): KeptOut | null {
     if (this.failsClosed || (this.opensAll() && proof !== "legacy_credential" && this.accountError !== null)) return "closed";
     const state = this.safety?.state();
-    if (state === undefined) return null;
+    if (state === undefined) return this.pc && key !== undefined && this.isTombstoned(key) && !options?.pairingHere ? "revoked" : null;
     const tombstones = this.tombstones.filter(t => t.key === key && tombstoneApplies(t, options?.retainedRow?.before_move));
     const keyWhy = key === undefined ? null
       : proof !== "legacy_credential" && this.devices.some(row => row.relay_public_key === key && row.untrusted_created_at === row.created_at) ? "untrusted"
@@ -1142,7 +1128,7 @@ export class DeviceStore {
    * or the code ends. With the release flag off it takes no code.
    */
   redeemCode(code: string, how: "code" | "qr", key: string, now = Date.now()): { ok: true; codeId: string; closesAt: string; origin: "pc" | "relay"; accountScope: string | null } | { ok: false; reason: "flag_off" | "invalid_key" | "invalid_code" | "in_use" } {
-    if (this.safety === null) return { ok: false, reason: "flag_off" };
+    if (!this.opensAll()) return { ok: false, reason: "flag_off" };
     if (!isRelayPublicKey(key)) return { ok: false, reason: "invalid_key" };
     this.assertRelayPairing("code", now);
     if (this.pending?.waiting?.confirmedId !== undefined) return { ok: false, reason: "in_use" };
@@ -1167,11 +1153,11 @@ export class DeviceStore {
   admitConfirmed(confirm: { codeId: string; key: string; label: string; source: "screen" | "recover"; by?: string; unrevokes?: readonly string[] }, now = Date.now()): DeviceMatch | null {
     const pending = this.pending;
     const reserved = pending?.reserved?.get(confirm.key);
-    if (this.safety === null || this.pc === null || pending === null || pending.id !== confirm.codeId || reserved === undefined || this.codeOver(pending, now)) return null;
-    if (confirm.source === "recover" && (this.isTombstoned(confirm.key) || this.safety.inForce.blocks.some(entry => entry.record.target === confirm.key)
-      || this.safety.inForce.freezes.some(entry => entry.record.target === confirm.key))) return null;
+    if (this.pc === null || pending === null || pending.id !== confirm.codeId || reserved === undefined || this.codeOver(pending, now)) return null;
+    if (confirm.source === "recover" && (this.isTombstoned(confirm.key) || this.safety?.inForce.blocks.some(entry => entry.record.target === confirm.key)
+      || this.safety?.inForce.freezes.some(entry => entry.record.target === confirm.key))) return null;
     const recovery = confirm.source === "recover" ? Object.freeze([...new Set([
-      ...this.safety.inForce.blocks, ...this.safety.inForce.freezes,
+      ...this.safety?.inForce.blocks ?? [], ...this.safety?.inForce.freezes ?? [],
     ].map(({ record }) => record.id))]) : undefined;
     const proof: ConfirmProof = { codeId: confirm.codeId, key: confirm.key, source: confirm.source,
       ...(recovery ? { recoveredOver: recovery } : {}) };
@@ -1203,11 +1189,12 @@ export class DeviceStore {
       this.devices = next;
       if (proof.source === "recover" && this.admits(confirm.key, undefined, { retainId: updated.id })) this.catchUp?.recoveredHere(updated.id);
       this.voidPending();
+      if (pairingHere && this.isTombstoned(confirm.key)) this.clearTombstone(confirm.key);
       return { id: existing.id, label: existing.label, role: existing.role };
     }
     const device: StoredDevice = { id: randomBytes(8).toString("hex"), label: normalizeLabel(confirm.label, "Device"), role: "drive", token_hash: hash(randomBytes(32).toString("hex")), relay_public_key: confirm.key, created_at: new Date(now).toISOString(), last_seen_at: null, origin, ...over };
     if (!this.enroll(device, now, [], true, { confirm: proof, pairingHere, ...(confirm.by === undefined ? {} : { by: confirm.by }) })) return null;
-    if (revokes.length > 0) this.clearTombstone(confirm.key);
+    if (pairingHere && this.isTombstoned(confirm.key)) this.clearTombstone(confirm.key);
     return { id: device.id, label: device.label, role: device.role };
   }
 
@@ -1233,6 +1220,10 @@ export class DeviceStore {
   private canSpeak(id: string, ownLeave = false): boolean {
     if (this.accountError !== null) return false;
     const member = this.devices.find(row => row.id === id);
+    if (member?.account && !ownLeave && this.joinedRows && this.pc) {
+      if (this.joinedRows.account?.() !== member.account) return false;
+      if (this.serviceBinding() !== null && this.serviceListing() === undefined) return false;
+    }
     if (member) return (this.pc === null || member.untrusted_created_at !== member.created_at)
       && !this.catchingUp(id, false) && this.memberAdmitted(member, Date.now(), ownLeave);
     const row = this.joinedRows?.row(id);
@@ -1240,10 +1231,13 @@ export class DeviceStore {
     return access !== null && ("ok" in access || (ownLeave && access.refused === "join_hold"));
   }
 
-  private memberAdmitted(row: StoredDevice, now: number, ownLeave = false): boolean {
-    // Rollback keeps held rows for the owner, but cannot interpret or end their holds.
-    if (this.safety === null) return !Object.hasOwn(row, "held");
-    return ownLeave || this.promotedHolds.refusal(row, now) === null;
+  private memberAdmitted(row: StoredDevice, _now: number, ownLeave = false): boolean {
+    if (ownLeave) return true;
+    if (row.held !== undefined && !this.listedKey(row.relay_public_key)) return false;
+    if (!this.snapshotOnlyMember(row)) return true;
+    // Old Ovis releases cached admitted members in devices.json. A complete read supersedes that cache.
+    if (!this.joinedRows?.account?.()) return row.held === undefined && row.carried_notice === undefined && !row.invalid_origin;
+    return this.listedKey(row.relay_public_key);
   }
 
   /**
@@ -1390,7 +1384,7 @@ export class DeviceStore {
   }
 
   /** Whether the account-opens-all release flag is on for this store. */
-  opensAll(): boolean { return this.safety !== null; }
+  opensAll(): boolean { return this.pc !== null || this.safety !== null; }
 
   /** Unbound PCs pair as in Step 1. Unreadable account state is never proof of being unbound. */
   accountPolicyActive(): boolean { return this.opensAll() && (this.account() !== null || this.accountError !== null); }
@@ -1469,8 +1463,8 @@ export class DeviceStore {
    */
   private formerAccountKey(serverId: string, deviceId: string): string | undefined {
     const clear = this.pc?.clears().at(-1);
-    const former = clear?.reason === "unlisted" ? clear.former?.find(row => row.id === deviceId || accountDeviceId(serverId, row.key) === deviceId)?.key : undefined;
-    return former !== undefined && !this.isTombstoned(former) ? former : undefined;
+    const key = clear?.reason === "unlisted" ? clear.former?.find(row => row.id === deviceId || accountDeviceId(serverId, row.key) === deviceId)?.key : undefined;
+    return key !== undefined && !this.isTombstoned(key) ? key : undefined;
   }
 
   /**
@@ -1490,6 +1484,34 @@ export class DeviceStore {
     if (!keepsPairingOnUnlist(device) && !recovered) return true;
     // the credential is this PC's own and stays; the membership its link gave it is the account's and waits
     return (keptFirstLinkKey(device) || recovered) && !credential;
+  }
+
+  /** Legacy member-approved rows have no independent local pairing. A cached snapshot must still name their key. */
+  private snapshotOnlyMember(row: StoredDevice): boolean {
+    // A vouched PC is a proved server identity, not a device credential in the snapshot.
+    const peerPc = row.role === "watch" && row.member_approved_in !== undefined && row.origin?.how === "digits" && row.account_add === undefined;
+    return this.pc !== null && !peerPc && (row.account !== undefined || row.member_approved_in !== undefined) && !keepsPairingOnUnlist(row);
+  }
+
+  holdsLocalKey(key: string): boolean {
+    return this.devices.some(row => row.relay_public_key === key && !this.snapshotOnlyMember(row) && !this.stale(row));
+  }
+
+  private listedKey(key: string | undefined): boolean {
+    return key !== undefined && this.joinedRows?.account?.() === this.account()
+      && this.joinedRows?.rowsByKey(key).some(row => row.state === "live") === true && !this.isTombstoned(key);
+  }
+
+  reconcileSnapshotMembers(list: ListCommit): void {
+    if (list.account !== this.account()) return;
+    const removed = new Set(list.removed.map(row => row.key));
+    const eligible = new Set(list.devices.filter(row => row.eligible && !removed.has(row.key)).map(row => row.key));
+    const gone = this.devices.filter(row => row.relay_public_key !== undefined
+      && (row.account === list.account || row.member_approved_in === list.account)
+      && (removed.has(row.relay_public_key) || (this.snapshotOnlyMember(row) && !eligible.has(row.relay_public_key))));
+    if (!gone.length) return;
+    const joined = gone.flatMap(row => row.relay_public_key ? this.joinedRows?.rowsByKey(row.relay_public_key).map(item => item.id) ?? [] : []);
+    this.dropBeforeWrite(gone, "pc", "list", { ids: joined, reason: "list" });
   }
 
   /** The account's listed rows whose keys a whole snapshot names as removed go, their sessions closed: what a read that widens nothing still does. */
@@ -1578,21 +1600,16 @@ export class DeviceStore {
     // The listed file, not the new binding, says which account admitted these rows.
     // Every row the source account let in is carried, whatever its state here: one on its join hold keeps that hold
     // (a promoted hold, as a pairing over a listed row keeps it), and one that expired or is denied stays so
-    const holds: { readonly held: string; readonly until: string | null }[] = [];
     if (this.joinedRows?.account?.() === from) for (const row of this.joinedRows.rows()) {
       // A pending approval is for the old account's admission, not a pairing to carry.
-      if (row.approval) { ids.push(row.id); continue; }
+      if (row.state !== "live" || row.approval) { ids.push(row.id); continue; }
       const held = next.find(device => device.id === row.id || device.relay_public_key === row.key);
       if (held) {
         if (held.relay_public_key === row.key) ids.push(row.id);
         continue;
       }
-      const holding = row.state === "hold" && (row.hold_until === null || Date.parse(row.hold_until) > Date.now());
-      const notice = holding ? this.listNotice(row)?.id ?? row.id : undefined;
-      if (notice !== undefined) holds.push({ held: notice, until: row.hold_until });
       next.push({ id: row.id, label: row.label, role: "drive", relay_public_key: row.key,
         created_at: row.confirmed_at, last_seen_at: null, origin: row.origin, token_hash: randomBytes(32).toString("hex"),
-        ...(notice === undefined ? {} : { held: notice }),
         before_move: { ...mark, listed: true, origin_day: row.origin.at.slice(0, 10), last_signin_day: row.last_signin_day } });
       ids.push(row.id);
     }
@@ -1600,7 +1617,6 @@ export class DeviceStore {
       this.save(next);
       this.devices = next;
     }
-    for (const { held, until } of holds) this.promotedHolds.carry(held, until);
     if (ids.length) this.joinedRows?.removeRows(ids, "promoted");
     this.movingRows = false;
   }
@@ -1610,6 +1626,7 @@ export class DeviceStore {
     const ids = (this.joinedRows?.rows() ?? []).map((row) => row.id);
     // an account that stopped listing this PC removed it, as a removal of each of its rows would
     if (ids.length) this.joinedRows?.removeRows(ids, reason === "unlisted" ? "remove" : reason, id => this.closeAccountSessions(id));
+    this.joinedRows?.forgetBinding?.();
   }
 
   /**
@@ -1873,7 +1890,7 @@ export class DeviceStore {
       ...(how.noAccountOnly === true && account !== undefined ? { named: { account } } : {}),
       ...(how.noAccountOnly === true && issuedUnder !== undefined ? { issuedUnder } : {}),
     };
-    if (this.safety !== null) {
+    if (this.opensAll()) {
       // the code ends on the store's own clock when its ten minutes are over, not at the next look (T71)
       const pending = this.pending;
       pending.cancelExpiry = this.clock.setTimeout(() => {
@@ -2203,6 +2220,7 @@ export class DeviceStore {
    * linkArrived), so a row whose time is over is gone at the first of them, and can make no other call meanwhile.
    */
   sessionRow(id: string): { role: DeviceRole; key: string | undefined; provisional: boolean } | null {
+    if (this.failsClosed) return null;
     const device = this.devices.find((d) => d.id === id);
     // a row its evidence covers serves no request, whatever session it holds (S14); while the PC fails closed no
     // session opens another stream either: only this PC itself gets in (S19, P8)
@@ -2210,7 +2228,7 @@ export class DeviceStore {
     if (this.evidence !== null && (this.failsClosed || (device !== undefined && this.stale(device)))) return null;
     if (device) {
       const now = Date.now();
-      if ((this.evidence === null && this.carriedListedExpired(device, now)) || !this.memberAdmitted(device, now)) return null;
+      if (!this.memberAdmitted(device, now)) return null;
       if (device.before_move?.listed) this.noteSeen(device, now);
       return { role: device.role, key: device.relay_public_key, provisional: false };
     }
@@ -2286,7 +2304,7 @@ export class DeviceStore {
     const currentMember = this.devices.find((d) => d.id === deviceId);
     if (member) {
       if (!currentMember || currentMember.relay_public_key !== key || this.stale(currentMember)) return null;
-      return this.promotedHolds.refusal(currentMember, Date.now()) ?? { match: { id: deviceId, label: currentMember.label, role: currentMember.role } };
+      return this.memberAdmitted(currentMember, Date.now()) ? { match: { id: deviceId, label: currentMember.label, role: currentMember.role } } : null;
     }
     const current = this.joinedRows.row(deviceId);
     if (currentMember || current === null || current.key !== key) return null;
@@ -2300,50 +2318,10 @@ export class DeviceStore {
   }
 
 
-  /**
-   * "It's me" (T53) from the row `sayerId` for the admission notice `noticeId`: the held account row it names ends its
-   * hold only when the sayer drives, is usable here, is older on this PC and was admitted here over an hour ago, and the
-   * final admission check passes. A notice it ends is decided.
-   */
-  itsMe(sayerId: string, noticeId: string, provedKey: string): boolean {
-    const notice = this.journal?.openNotices().find((entry) => entry.id === noticeId);
-    const sayer = this.provedSayer(sayerId, provedKey);
-    if (!notice?.row || !notice.key || !sayer) return false;
-    const member = this.devices.find((d) => d.held === notice.id || d.id === notice.row);
-    if (member) {
-      if (!this.promotedHolds.mayConfirm(member, notice, { sayer, accountNo: this.accountOrder?.no(notice.key) ?? null, now: Date.now() })) return false;
-      const decision = this.journal?.append({ ...notice, kind: "confirm", how: "its_me", by: provedKey }, notice.id);
-      if (!decision) return false;
-      this.releasePromoted(member);
-      this.publish(decision);
-      return true;
-    }
-    return false;
-  }
-
-  private provedSayer(id: string, key: string | undefined): Sayer | null {
-    const row = this.anyRow(id);
-    if (!key || row?.relay_public_key !== key || !row.origin || this.accountError !== null) return null;
-    const joined = this.joinedRows?.row(id);
-    // a sayer whose own devices.json row still waits for the first whole read (S2-27) cannot vouch for another row
-    const live = this.canSpeak(id) && !(joined ? this.accountRowStale(joined) : this.stale(row));
-    return { key, drives: row.role === "drive", state: live ? "live" : "waiting", no: this.accountOrder?.no(key) ?? null,
-      late: this.accountOrder?.late(key) ?? false, admitNo: row.origin.admit_no, admittedAt: Date.parse(row.origin.at) };
-  }
-
-  resumePromotedHolds(): void { this.promotedHolds.resume(this.devices, Date.now()); }
-
-  private releasePromoted(row: StoredDevice): void {
-    const { held, carried_notice: carried, ...live } = row;
-    if (row.origin?.from === "pc" && (held || carried)) this.replaceDevice(row, live);
-    else if (held) this.replaceDevice(row, { ...live, carried_notice: held });
-  }
-
   private replaceDevice(row: StoredDevice, updated: StoredDevice): void {
     const next = this.devices.map((d) => d === row ? updated : d);
     this.save(next);
     this.devices = next;
-    if (row.held && !updated.held) this.promotedHolds.forget(row.held);
   }
 
 
@@ -2586,7 +2564,7 @@ export class DeviceStore {
   }
 
   /** One authorization write precedes every state change and enrollment announcement. */
-  private enroll(admitting: StoredDevice, now: number, origin: readonly string[], codeSpent = true, path: { startedBy?: string | null; digits?: boolean; confirm?: ConfirmProof; by?: string; pairingHere?: boolean; replaces?: StoredDevice; renews?: readonly StoredDevice[] } = {}, signerKey?: string): boolean {
+  private enroll(admitting: StoredDevice, now: number, origin: readonly string[], codeSpent = true, path: { startedBy?: string | null; digits?: boolean; confirm?: ConfirmProof; by?: string; pairingHere?: boolean; replaces?: StoredDevice; renews?: readonly StoredDevice[] } = {}): boolean {
     // the final guard, in the commit turn: nothing waits between it and the write
     if (!this.admits(admitting.relay_public_key, path.confirm, path)) throw new AdmissionRefusedError();
     const initial = this.knowingRemovals(this.admitted(admitting, now, path));
@@ -2597,12 +2575,7 @@ export class DeviceStore {
     const at = this.evidence === null ? initial.created_at : this.nextStamp(Date.parse(initial.created_at));
     const admitted = { ...initial, created_at: at, ...(joined && initial.origin ? { origin: { ...initial.origin, at } } : {}) };
     const notice = joined && this.listNotice(joined);
-    const signerId = path.replaces?.id ?? admitted.added_by;
-    const signer = signerKey && signerId ? this.provedSayer(signerId, signerKey) : null;
-    const held = joined && !path.confirm && this.carriesJoinHold(admitted, joined, now, signer);
-    if (held && !notice) throw new Error("The held admission has no durable notice");
-    const device = held && notice ? { ...admitted, held: notice.id }
-      : notice && !path.confirm && admitted.origin?.from === "remote" ? { ...admitted, carried_notice: notice.id } : admitted;
+    const device = admitted;
     // A waiting first link enrolls its own binding row. Every other member enrollment consumes T67.
     if (device.account !== undefined && device.linked_at === undefined) this.pc?.setOthersEver();
     let entry: JournalEntry | null = null;
@@ -2621,10 +2594,11 @@ export class DeviceStore {
     }
     if (joined) this.journal?.openListedRows(standing);
     if (entry) this.publish(entry);
-    if (device.held && joined) this.promotedHolds.carry(device.held, joined.hold_until);
     // Save the replacement before retiring the list row (restart finishes an interrupted transfer).
     // removeRows detaches the old authority and closes its sessions before persisting the removal.
-    if (rows.length) this.joinedRows?.removeRows(rows.map(row => row.id), "promoted", id => this.closeAccountSessions(id));
+    // A member-approved row still stands on the snapshot, even when it uses the same deterministic ID.
+    // Only an independent local pairing replaces the snapshot credential.
+    if (rows.length && !this.snapshotOnlyMember(device)) this.joinedRows?.removeRows(rows.map(row => row.id), "promoted", id => this.closeAccountSessions(id));
     this.accountOrder?.recordJoins([device]);
     // A link changes an existing pairing. It neither spends a code nor announces another pairing.
     if (path.replaces) return true;
@@ -2743,19 +2717,8 @@ export class DeviceStore {
     // Legacy account-member approvals never take a tombstoned key.
     if (approval.addedBy !== undefined && (this.accountError !== null || this.isTombstoned(publicKey))) { this.noteRelayFailure(approval.path, now); return null; }
     const listed = approval.addedBy === undefined ? undefined : this.joinedRows?.rowsByKey(publicKey)[0];
-    const carried = approval.addedBy === undefined || !this.opensAll() ? undefined : this.devices.find(d => d.relay_public_key === publicKey && d.held);
-    const id = approval.id ?? listed?.id ?? carried?.id;
-    if (carried && approval.addedBy !== undefined) {
-      const notice = this.openNotices().find(n => n.id === carried.held);
-      const sayer = this.provedSayer(approval.addedBy, this.relayKeyOf(approval.addedBy));
-      if (!listed && carried.id === id && !this.stale(carried) && !this.keyHeldByOther(publicKey, carried.id) && notice && sayer
-        && this.promotedHolds.mayConfirm(carried, notice, { sayer, accountNo: this.accountOrder?.no(publicKey) ?? null, now })) {
-        this.releasePromoted(carried);
-        return { device: { id: carried.id, label: carried.label, role: carried.role } };
-      }
-      this.noteRelayFailure(approval.path, now);
-      return null;
-    }
+    if (approval.addedBy !== undefined && approval.path !== "vouched" && !this.listedKey(publicKey)) return null;
+    const id = approval.id ?? listed?.id;
     // approved on this PC for a key whose row here already stands (its phone never heard the first answer): that row
     // is let in, as its own sign-in would be, and nothing is written
     const standing = pairingHere && id !== undefined ? this.devices.find(d => d.id === id && d.relay_public_key === publicKey) : undefined;
@@ -2903,7 +2866,7 @@ export class DeviceStore {
       this.pc?.refresh();
       if (this.failsClosed) return null;
       // a row its evidence covers or a block freezes opens nothing, whichever way it signs in (S14, S22)
-      if (this.catchingUp(device.id) || (this.evidence !== null ? this.stale(device) : this.carriedListedExpired(device, now)) || !this.memberAdmitted(device, now)) return null;
+      if (this.catchingUp(device.id) || this.stale(device) || !this.memberAdmitted(device, now)) return null;
       this.noteSeen(device, now);
       return { id: device.id, label: device.label, role: device.role };
     }
@@ -3133,25 +3096,23 @@ export class DeviceStore {
     if (!target) return false;
     // the nodes its credential came from are kept out before the row goes: a block not written removes nothing
     this.keepOutNodesOf(this.devices.filter((d) => d.id === id || (target.relay_public_key !== undefined && d.relay_public_key === target.relay_public_key)));
-    if (this.evidence !== null) {
+    if (!this.pc && !this.evidence) {
+      this.tombstone([target], Date.now());
       const key = target.relay_public_key;
-      const rows = this.devices.filter((d) => d === target || (key !== undefined && d.relay_public_key === key));
-      const denied = this.deny(key === undefined ? [] : [key], () => this.tombstone([target], Date.now()));
-      if (key !== undefined) this.dropWaiting([key]);
-      const joined = key === undefined ? [] : this.joinedRows?.rowsByKey(key) ?? [];
-      if (denied !== null) {
-        this.keepOut(rows);
-        for (const row of joined) this.closeAccountSessions(row.id);
-        throw denied;
-      }
-      this.dropBeforeWrite(rows, by, undefined, { ids: joined.map(row => row.id), reason: "revoke" }, undefined, { key });
+      this.drop(this.devices.filter(d => d === target || (key !== undefined && d.relay_public_key === key && this.stale(d))), by);
       return true;
     }
-    // a revoke on this PC wins over the account: its key cannot come back by a record (docs/account.md, rule 1)
-    this.tombstone([target], Date.now());
-    // the key's other rows that tombstone takes go with it now, as the next start would take them (finishInterruptedWrites)
     const key = target.relay_public_key;
-    this.drop(this.devices.filter((d) => d === target || (key !== undefined && d.relay_public_key === key && this.stale(d))), by);
+    const rows = this.devices.filter((d) => d === target || (key !== undefined && d.relay_public_key === key));
+    const denied = this.deny(key === undefined ? [] : [key], () => this.tombstone([target], Date.now()));
+    if (key !== undefined) this.dropWaiting([key]);
+    const joined = key === undefined ? [] : this.joinedRows?.rowsByKey(key) ?? [];
+    if (denied !== null) {
+      this.keepOut(rows);
+      for (const row of joined) this.closeAccountSessions(row.id);
+      throw denied;
+    }
+    this.dropBeforeWrite(rows, by, undefined, { ids: joined.map(row => row.id), reason: "revoke" }, undefined, { key });
     return true;
   }
 
@@ -3337,17 +3298,15 @@ export class DeviceStore {
    * P8 steps 2 to 5 for rows the deny already covers: the gate in memory, the rows out of memory, their sessions and
    * codes ended, each removal told; then the registry write, whose failure is thrown only after all of that.
    */
-  private dropBeforeWrite(gone: readonly StoredDevice[], by: DeviceRemovedEvent["by"], why?: string, joined?: { ids: string[]; reason: "remove" | "revoke" }, user?: string, removedSigner?: { key: string | undefined; account?: string }): void {
+  private dropBeforeWrite(gone: readonly StoredDevice[], by: DeviceRemovedEvent["by"], why?: string, joined?: { ids: string[]; reason: "remove" | "revoke" | "list" }, user?: string, removedSigner?: { key: string | undefined; account?: string }): void {
     if (gone.length === 0 && !joined?.ids.length) return;
     const next = this.devices.filter((d) => !gone.includes(d));
     const gate = this.gateClosedAt ?? this.devices[0]?.created_at ?? new Date().toISOString();
     this.devices = next;
     this.gateClosedAt = gate;
     if (gone.some((d) => this.pending?.holders.has(d.id))) this.endPairing(undefined, "revoked");
+    if (joined?.ids.length) this.joinedRows?.removeRows(joined.ids, joined.reason, id => this.closeAccountSessions(id));
     for (const device of gone) this.closeAccountSessions(device.id);
-    if (joined?.ids.length) {
-      this.joinedRows?.removeRows(joined.ids, joined.reason, id => this.closeAccountSessions(id));
-    }
     try { for (const device of gone) this.journalRemoval(device, by, why, user); } catch (error) {
       // a removal its journal does not hold writes nothing more: its rows stay out by row and the PC closed (P24, P8)
       for (const device of gone) this.failedRows.add(device.id);
@@ -3641,12 +3600,6 @@ export class DeviceStore {
     return this.journal?.openNotices().find((notice) => notice.row === row.id && notice.key === row.key && notice.no === row.origin.admit_no);
   }
 
-  private carriesJoinHold(device: StoredDevice, joined: AccountRow, now: number, signer: Sayer | null): boolean {
-    if (joined.state !== "hold" || (device.origin?.from === "pc" && ["code", "digits", "qr", "confirmed"].includes(device.origin.how))) return false;
-    if (joined.hold_until !== null && Date.parse(joined.hold_until) <= now) return false;
-    return !signer || !mayEndHold(signer, { key: joined.key, no: joined.no, admitNo: joined.origin.admit_no }, now);
-  }
-
   /** An `add` that verified: a new member row, announced like any other enrollment. Never for a tombstoned key. */
   addAccountDevice(entry: { id: string; key: string; label: string; role: DeviceRole; account: string; addedBy: string; record?: AddRecord }, now = Date.now()): DeviceMatch {
     this.assertAccountWritable();
@@ -3669,7 +3622,7 @@ export class DeviceStore {
   private enrollApproved(device: StoredDevice, signerKey: string | undefined, now: number): boolean {
     const listed = device.relay_public_key && this.joinedRows?.rowsByKey(device.relay_public_key).length;
     const approved = listed && this.pc ? { ...device, origin: this.pc.admit("remote", "promoted", signerKey ?? null, now) } : device;
-    return this.enroll(approved, now, [], false, undefined, signerKey);
+    return this.enroll(approved, now, [], false);
   }
 
   /**
@@ -3678,6 +3631,23 @@ export class DeviceStore {
    * row holding the key is revoked, closing its sessions.
    */
   removeAccountKey(key: string, account: string, record: { id: string; issuedAt: string; by?: { device_id: string; label: string }; signed?: RemoveRecord }, now = Date.now()): boolean {
+    if (this.pc !== null && this.evidence === null) {
+      this.resumeRevokeAll();
+      this.assertAccountWritable();
+      const gone = this.devices.filter(row => row.relay_public_key === key && (row.before_move?.account ?? row.account ?? this.account()) === account);
+      const listed = this.joinedRows?.account?.() === account ? this.joinedRows.rowsByKey(key) : [];
+      const pending = readTombstones(this.pendingTombstonePath);
+      if (pending === null) throw new Error("Cannot read pending device removals");
+      const marker = { key, account, record_id: record.id, removed_at: new Date(now).toISOString() };
+      const denied = this.deny([key], () => writePrivateState(this.pendingTombstonePath, { v: 1, tombstones: [...pending, marker] }));
+      this.dropWaiting([key]);
+      if (denied !== null) { this.keepOut(gone); for (const row of listed) this.closeAccountSessions(row.id); throw denied; }
+      this.keepOutNodesOfRecordDrop(gone);
+      this.dropBeforeWrite(gone, record.by, "remove", { ids: listed.map(row => row.id), reason: "remove" });
+      if (pending.length) writePrivateState(this.pendingTombstonePath, { v: 1, tombstones: pending });
+      else rmSync(this.pendingTombstonePath, { force: true });
+      return gone.length > 0 || listed.length > 0;
+    }
     const targets = this.devices.filter(d => d.relay_public_key === key && (d.before_move === undefined || d.before_move.account === account));
     // a deny that failed earlier does not keep a removal from trying again: its landing is what ends the closing (P8)
     if (this.evidence !== null) {
@@ -3771,8 +3741,7 @@ export class DeviceStore {
     if (this.pc?.account() === account && (device.account !== account || oldKey !== key)) this.pc.setOthersEver();
     if (!this.bindingWith(account, key, () => {
       if (key !== oldKey) {
-        const signerKey = device.account === account && this.isAccountApproverSession(deviceId, oldKey) ? oldKey : undefined;
-        return this.enroll(movedKey, Date.now(), [], false, { replaces: device }, signerKey);
+        return this.enroll(movedKey, Date.now(), [], false, { replaces: device });
       } else {
         this.replaceDevice(device, linked);
         this.accountOrder?.recordJoins([linked]);
@@ -3846,7 +3815,9 @@ export class DeviceStore {
       return;
     }
     if (this.accountError !== null || !this.isTombstoned(key)) return;
-    this.writeTombstones(this.tombstones.filter((t) => t.key !== key));
+    const next = this.tombstones.filter(t => t.key !== key);
+    if (this.pc && !this.evidence) { saveLocalRevokes(this.stateDirPath, next, key); this.tombstones = next; }
+    else this.writeTombstones(next);
   }
 
   /**
@@ -3857,7 +3828,7 @@ export class DeviceStore {
     // each Revoke is its own evidence, also of a key that already has a tombstone, and also while the tombstone files
     // cannot be read, so it outlives their repair (P13)
     // a Revoke is stamped after every row this store holds, whatever the wall clock says (P13)
-    if (this.evidence !== null) now = Date.parse(this.nextStamp(now));
+    if (this.pc !== null || this.evidence !== null) now = Date.parse(this.nextStamp(now));
     if (this.evidence !== null && this.evidence.strict === null) {
       for (const key of new Set(rows.flatMap((d) => d.relay_public_key ?? []))) this.evidence.addRevoke(key, rows.find((d) => d.relay_public_key === key)?.account ?? null, now, rowDrop(this.joinedRows?.rowsByKey(key)[0], how));
     }
@@ -3869,14 +3840,17 @@ export class DeviceStore {
     }
     // evidence that cannot be trusted holds nothing: the Revoke leaves main's tombstone, which keeps the key out at once
     // (stale) and becomes a Revoke at the first start that takes the evidence in (P13, rule 1)
-    const keys = [...new Set(rows.flatMap((d) => d.relay_public_key === undefined || this.isTombstoned(d.relay_public_key) ? [] : [d.relay_public_key]))];
+    const keys = [...new Set(rows.flatMap((d) => d.relay_public_key === undefined || this.tombstones.some(t => t.key === d.relay_public_key && t.record_id === "local") ? [] : [d.relay_public_key]))];
     const removedAt = new Date(now).toISOString();
     const next = [...this.tombstones,
       ...keys.map((key) => ({ key, account: rows.find((d) => d.relay_public_key === key)?.account ?? "", record_id: "local", removed_at: removedAt }))];
     if (keys.length) {
       // with the main file unreadable the revoke still wins: its tombstone waits beside it
       if (this.accountProblem !== null || this.futureProblem !== null) {
-        writePrivateState(this.pendingTombstonePath, { v: 1, tombstones: next });
+        const previous = readTombstones(this.pendingTombstonePath);
+        if (previous === null) throw new Error("Cannot append a local Revoke to an unreadable pending file");
+        const retained = previous.filter(row => !next.some(other => other.key === row.key && other.record_id === row.record_id));
+        writePrivateState(this.pendingTombstonePath, { v: 1, tombstones: [...retained, ...next] });
         this.tombstones = next;
       } else this.writeTombstones(next);
     }
@@ -3884,7 +3858,8 @@ export class DeviceStore {
   }
 
   private writeTombstones(next: AccountTombstone[]): void {
-    writePrivateState(this.tombstonePath, { v: 1, tombstones: next });
+    if (this.pc && !this.evidence) saveLocalRevokes(this.stateDirPath, next);
+    else writePrivateState(this.tombstonePath, { v: 1, tombstones: next });
     this.tombstones = next;
   }
 

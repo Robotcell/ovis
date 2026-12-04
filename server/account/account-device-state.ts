@@ -19,6 +19,8 @@ export interface AccountRowSource {
   /** The account of the rows on disk, which can be the previous binding during a move. */
   account?(): string | null;
   rows(): readonly AccountRow[];
+  /** Reset the cursor when the PC leaves its binding; a later add starts a new snapshot history. */
+  forgetBinding?(): void;
   row(id: string): AccountRow | null;
   rename(id: string, label: string): AccountRow | null;
   rowsByKey(key: string): readonly AccountRow[];
@@ -26,7 +28,7 @@ export interface AccountRowSource {
   standing(id: string): boolean;
   access(id: string): AccessAnswer;
   pruneDenied(evidence: RemovalEvidence, legacyRevoke?: "revoke_all"): void;
-  removeRows(ids: readonly string[], reason: Exclude<DropReason, "list">, close?: (id: string) => void): void;
+  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void): void;
   /** Authenticated use of the row on this PC (P9): a proved sign-in, or a request of its session. */
   seen(id: string): void;
 }
@@ -51,22 +53,22 @@ export interface JournalEntry extends Pick<SnapshotDevice, "provider" | "two_ste
 export type AccessAnswer = { readonly ok: true } | { readonly refused: "join_hold"; readonly seconds: number | null } | { readonly refused: "admission" | "not_listed" | "expired" | "catching_up" };
 
 export interface AccountRowPorts {
-  admitListedRows(write: () => readonly string[]): string[];
+  admitListedRows?(write: () => readonly string[]): string[];
   checkFreshness?(): void;
   releaseOf?(id: string): string | null;
   serviceStep2Off?(): boolean;
   readonly evidence?: RemovalEvidence;
   /** On disk when it returns; a drop already recorded for this admission is not repeated. */
-  journal(entry: JournalEntry): void;
+  journal?(entry: JournalEntry): void;
   closeSessions(rowId: string, reason: DropReason): void;
   /** P2: a key a devices.json row holds stays there. */
   heldByDevicesJson(key: string): boolean;
-  hasNoticeSlot(): boolean;
+  hasNoticeSlot?(): boolean;
   settleNotices?(rows: readonly AccountRow[]): void;
   /** Standing guards apply both to a new row and to release of an existing hold. */
   admits(key: string, account: string): boolean;
   /** Puts the admission's notice in the unseen set of every older row, on disk; throws when it could not. */
-  publish(entry: JournalEntry & { readonly accountNo: number }): void;
+  publish?(entry: JournalEntry & { readonly accountNo: number }): void;
   now(): number;
   /**
    * Numbers one admission on this PC and returns its origin (PcAccountState.admit in pc-binding.ts, P12, P22): its
@@ -74,7 +76,7 @@ export interface AccountRowPorts {
    */
   admitOrigin(at: number): AdmissionOrigin;
   /** The first-device facts this PC keeps with its binding (account-pc.json, T67). */
-  firstDevice: {
+  firstDevice?: {
     othersEver(): boolean;
     /** Set before the first row of the account that is not the binding row is written; nothing unsets it. */
     setOthersEver(): void;

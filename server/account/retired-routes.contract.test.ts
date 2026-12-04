@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { signSafetyRecord } from "../../shared/account-records.ts";
 import { memberRow, pairingPc } from "./pairing.test-helpers.ts";
 
-test("an older app reading or setting listed-device approval gets not found", async () => {
+test("retired listed approval and strict-lock routes are not found and leave account status working", async () => {
   const pc = await pairingPc();
   try {
-    const path = "/api/account/approval";
-    expect((await pc.local(path)).status).toBe(404);
-    expect((await pc.local(path, { method: "POST", headers: { "x-herdr-machine": "1" }, body: { required: true } })).status).toBe(404);
+    for (const path of ["/api/account/approval", "/api/account/lock", "/api/account/unlock"]) {
+      expect((await pc.local(path)).status).toBe(404);
+      expect((await pc.local(path, { method: "POST", headers: { "x-herdr-machine": "1" }, body: { required: true } })).status).toBe(404);
+    }
     expect((await pc.local("/api/account/status")).status).toBe(200);
   } finally { await pc.close(); }
 });

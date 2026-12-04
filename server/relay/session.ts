@@ -195,7 +195,6 @@ export class RelaySession {
     this.mux = new MuxEngine({
       role: "server", clock: this.clock,
       send: (bytes) => {
-        if (this.state === "ready") options.services.checkAccountFreshness();
         // Revocation can start here, after the mux selected a frame. Only teardown may still go on the wire.
         if (options.services.devices.opensAll() && this.state === "closed" && bytes[1] !== FrameType.SESSION_ERROR && bytes[1] !== FrameType.WS_CLOSE
           && bytes[1] !== FrameType.RESET && bytes[1] !== FrameType.RECEIVED && bytes[1] !== FrameType.CREDIT) {
@@ -302,7 +301,6 @@ export class RelaySession {
   receive(data: string | ArrayBuffer): void {
     if (typeof data === "string") { this.close("protocol_error"); return; }
     const bytes = new Uint8Array(data);
-    if (this.state === "ready") this.options.services.checkAccountFreshness();
     this.mux.receive(bytes);
     for (const socket of this.sockets.values()) socket?.drain();
     if (this.mux.active) this.touch(bytes);

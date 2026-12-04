@@ -533,15 +533,16 @@ it("flag off: the relay delivers a selected mux PING even when the session close
   await link.flush();
   const beforePing = link.frames.length;
 
-  const freshness = spyOn(f.app.context.services, "checkAccountFreshness").mockImplementationOnce(() => {
+  const policy = spyOn(f.app.context.services.devices, "opensAll").mockImplementationOnce(() => {
     link.session.close("auth_revoked");
+    return false;
   });
   try {
     link.session.mux.ping();
     await link.flush();
     expect(link.frames.slice(beforePing).map(({ type }) => type)).toEqual([FrameType.PING, FrameType.SESSION_ERROR]);
     expect(await bounded(link.serverError)).toBe("auth_revoked");
-  } finally { freshness.mockRestore(); }
+  } finally { policy.mockRestore(); }
 });
 
 it("flag off: an approved relay pairing is not rechecked for its approver's standing", async () => {

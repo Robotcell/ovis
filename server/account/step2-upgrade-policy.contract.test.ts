@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountDeviceId } from "../../shared/account-records.ts";
@@ -85,7 +85,7 @@ test.skipIf(!available).each(["lock", "held-key"] as const)(
       switch (policy) {
         case "lock":
           await confirm(released, initialScreen.writer, await post(released, "/api/account/lock", {}));
-          lock = released.context.services.safetyLog?.state().locks[0]?.record.id;
+          lock = (JSON.parse(readFileSync(join(stateDir, "account-log.json"), "utf8")).entries as { record: { kind: string; id: string } }[]).find(entry => entry.record.kind === "lock")?.record.id;
           expect(lock).toBeDefined();
           break;
         case "held-key":
