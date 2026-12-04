@@ -18,6 +18,7 @@
   "server/collector.ts": 1,
   "server/herdr-update.test.ts": 1,
   "server/index.ts": 1,
+  "server/machines.test.ts": 2,
   "server/output.contract.test.ts": 6,
   "server/pending-input.contract.test.ts": 2,
   "server/prompt.ts": 1,
