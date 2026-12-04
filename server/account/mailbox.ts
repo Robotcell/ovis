@@ -543,14 +543,14 @@ export class AccountMailbox {
         // one a link bound lets more in only under the listing its rows were let in under, named by this read's own mailbox
         widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : pinned === undefined || named === pinned,
         narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot.removed.map((row) => row.key)); this.options.devices.narrowedRead(); },
-        commit: (stage) => {
-        // Validate pins and persist the safety decisions before applying staged adds.
-        const committedLifts = ports.commit(stage);
-        const removed = new Set(stage.snapshot.removed.map((row) => row.key));
+        commit: snapshot => {
+        ports.commit(snapshot);
+        const removed = new Set(snapshot.removed.map(row => row.key));
+        const eligible = new Set(snapshot.devices.filter(row => row.eligible && !removed.has(row.key)).map(row => row.key));
         const settled = new Set<unknown>();
         for (const add of staged) {
-          if (removed.has(add.key) || !this.pending.includes(add.value)) continue;
-          const result = add.commit(this.options.devices, stage.snapshot.server_id, this.gates());
+          if (!eligible.has(add.key) || !this.pending.includes(add.value)) continue;
+          const result = add.commit(this.options.devices, snapshot.server_id, this.gates());
           if (!waits(result)) settled.add(add.value);
           if (result.outcome === "applied") adds++;
         }
@@ -559,7 +559,6 @@ export class AccountMailbox {
           if (this.options.pendingPath) writePrivateState(this.options.pendingPath, pending);
           this.pending = pending;
         }
-        return committedLifts;
       } });
       if (step2Off && !this.stopped) ports.step2Off?.();
       const devices = this.options.devices;

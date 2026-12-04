@@ -47,6 +47,8 @@ export class AccountDeviceStore implements AccountRowSource {
 
   account(): string | null { return this.file.account; }
 
+  lastVersion(account: string | null): number | null { return account !== null && this.file.account === account ? this.file.version : null; }
+
   rows(): readonly AccountRow[] { return this.error === null ? this.file.devices : []; }
 
   row(id: string): AccountRow | null {

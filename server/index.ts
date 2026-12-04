@@ -866,8 +866,8 @@ export function createServer(
   const catchUp = accountCatchUp.gate;
   const accountOrder = safetyLog !== null ? AccountOrder.open(stateDir) : null;
   devices.attachAccountOrder(accountOrder);
-  const readPorts = safetyLog !== null && pcAccount !== null && journal !== null && accountOrder !== null
-    ? () => snapshotPorts({ devices, safetyLog, pc: pcAccount, journal, order: accountOrder, serverId: serverIdNow, requestRead: () => { void accountMailbox.pull(); },
+  const readPorts = pcAccount !== null
+    ? () => snapshotPorts({ devices, pc: pcAccount, serverId: serverIdNow, lastVersion: () => accountRows?.store()?.lastVersion(pcAccount.account()) ?? null,
       // the read's commit turn: the account rows take its list, idle rows expire (T54), and the wait after a start ends
       commitList: (snapshot) => {
         // an admission by the account: what another Ovis server on this folder wrote to the PC's place in its account

@@ -27,7 +27,7 @@ import type { AccountOrder, LiftOrder } from "./account/account-order.ts";
 import type { AccessAnswer, AccountRow, AccountRowSource } from "./account/account-devices.ts";
 import type { CatchUpGate } from "./account/catch-up-gate.ts";
 import { accountOpensAll, type DeviceNotice, type NoticeReplay } from "../shared/account-devices-api.ts";
-import { AccountRecordError, isDeviceSafetyRecord, isIsoTime, parseAccountRecord, parseSafetyRecord, verifySafetyRecord, type AddRecord, type DeviceLiftRecord, type RemoveRecord, type SafetyRecord } from "../shared/account-records.ts";
+import { accountDeviceId, AccountRecordError, isDeviceSafetyRecord, isIsoTime, parseAccountRecord, parseSafetyRecord, verifySafetyRecord, type AddRecord, type DeviceLiftRecord, type RemoveRecord, type SafetyRecord } from "../shared/account-records.ts";
 import { PromotedHolds } from "./account/promoted-holds.ts";
 import { mayEndHold, type Sayer } from "./account/join-hold.ts";
 import { refuseBlock } from "./account/block-receipt.ts";
@@ -1468,11 +1468,9 @@ export class DeviceStore {
    * entry, the last of that row). Never a key removed here or by the account.
    */
   private formerAccountKey(serverId: string, deviceId: string): string | undefined {
-    const listed = this.accountOrder?.relayKey(serverId, deviceId);
-    const last = this.journal?.strict === null ? this.journal.entries().filter(entry => entry.row === deviceId).at(-1) : undefined;
-    const key = listed !== undefined && this.accountOrder?.no(listed) != null ? listed
-      : last?.kind === "remove" && last.how === "unlisted" ? last.key ?? undefined : undefined;
-    return key !== undefined && !this.isTombstoned(key) && !this.removedByAccount(key) ? key : undefined;
+    const clear = this.pc?.clears().at(-1);
+    const former = clear?.reason === "unlisted" ? clear.former?.find(row => row.id === deviceId || accountDeviceId(serverId, row.key) === deviceId)?.key : undefined;
+    return former !== undefined && !this.isTombstoned(former) ? former : undefined;
   }
 
   /**
@@ -1535,9 +1533,14 @@ export class DeviceStore {
       // The binding clear is the commit point: after it reaches disk no row can still name the old account.
       this.assertWritable();
       this.unbindingSessions = 0;
+      const former = reason === "unlisted" ? [
+        ...(this.joinedRows?.rows() ?? []).map(({ id, key }) => ({ id, key })),
+        ...this.devices.flatMap(row => row.relay_public_key && (row.account === binding.account || row.member_approved_in === binding.account)
+          ? [{ id: row.id, key: row.relay_public_key }] : []),
+      ] : undefined;
       this.endAccountRows(reason);
       this.settleMemberRows(binding.account, reason);
-      return pc.clear(reason, by);
+      return pc.clear(reason, by, former);
     } catch (error) {
       pc.unwritten(error, "This PC could not finish clearing its account");
       throw error;
