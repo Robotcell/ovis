@@ -90,6 +90,17 @@ describe("LazySurface", () => {
     expect(page.container.querySelector("aside.file-panel")).toBeNull();
   });
 
+  test("Escape while a modal surface's chunk is still loading closes it, so it does not open once the chunk comes", async () => {
+    const Pending = lazyComponent(() => new Promise<() => null>(() => {}));
+    let closed = 0;
+    await page.render(createElement(SettingsProvider, null,
+      createElement(LazySurface, { mode: "modal", onClose: () => { closed++; } }, createElement(Pending)),
+    ));
+    expect(page.container.querySelector('[role="status"]')).not.toBeNull();
+    await act(async () => { page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(closed).toBe(1);
+  });
+
   test("a lazy component whose preload settled draws in its parent's first commit, with no loading state", async () => {
     const Loaded = lazyComponent(async () => () => createElement("p", { "data-loaded": "yes" }, "Settings"));
     await Loaded.preload();

@@ -6,8 +6,8 @@ import { RenderBoundary } from "./RenderBoundary.tsx";
 
 export type LazySurfaceMode = "docked" | "modal" | "page";
 
-function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () => void }) {
-  const t = useT();
+/** Escape closes the surface while its chunk loads or after it failed, as the surface itself would once drawn. */
+function useEscapeClose(onClose: (() => void) | undefined): void {
   useEffect(() => {
     if (!onClose) return;
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -18,6 +18,11 @@ function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+}
+
+function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () => void }) {
+  const t = useT();
+  useEscapeClose(onClose);
 
   const card = (
     <div className="error-state" role="alert">
@@ -40,6 +45,8 @@ function LazyLoadError({ mode, onClose }: { mode: LazySurfaceMode; onClose?: () 
 
 function LazyLoading({ mode, hidden, onClose }: { mode: LazySurfaceMode; hidden?: boolean; onClose?: () => void }) {
   const t = useT();
+  // a dialog asked for and dismissed before its chunk came stays closed: the key is not lost to the wait
+  useEscapeClose(mode === "modal" && !hidden ? onClose : undefined);
   if (hidden) return null;
   if (mode === "docked") {
     return (
