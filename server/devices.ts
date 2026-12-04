@@ -695,7 +695,6 @@ export class DeviceStore {
   private readonly carried: readonly AccountTombstone[];
   private readonly journal: DeviceJournal | null;
   private readonly noticeListeners = new Set<(entry: JournalEntry) => void>();
-  private readonly listAdmissions = new Set<(rows: readonly AccountRow[]) => void>();
   private readonly listedChanges = new Set<() => void>();
   private readonly keyRemovedListeners = new Set<(key: string, cause: KeyRemovedCause) => void>();
   /** A deny that could not reach the disk (P8 step 1): only this PC itself gets in until one is written. */
@@ -1808,16 +1807,7 @@ export class DeviceStore {
    * The rows one whole read let in (AccountRowPorts.admitted). Not announced as a pairing is (onPaired): every older
    * device hears of each by its journal notice, so only this PC's own window is told (server/join-notices.ts).
    */
-  announceListAdmissions(rows: readonly AccountRow[]): void {
-    for (const listener of [...this.listAdmissions]) {
-      try { listener(rows); } catch (error) { console.warn(`[devices] a list admission listener failed: ${describe(error)}`); }
-    }
-  }
 
-  onListAdmissions(listener: (rows: readonly AccountRow[]) => void): () => void {
-    this.listAdmissions.add(listener);
-    return () => { this.listAdmissions.delete(listener); };
-  }
 
   /** Hears that an account row may have stopped being listed: after a write of either file, a refusal, a safety change. */
   onListedChange(listener: () => void): () => void {

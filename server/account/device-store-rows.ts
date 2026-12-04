@@ -33,6 +33,5 @@ export function deviceStoreRows(
       },
     },
     admitListedRows: write => devices.admitListedRows(write),
-    admitted: rows => devices.announceListAdmissions(rows),
   });
 }
