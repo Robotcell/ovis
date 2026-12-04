@@ -222,7 +222,7 @@ export function AddPcSheet({ mode, pc, state, onJoin, onPair, onMatch, onRetry, 
       body = failure && (
         <div role="alert">
           <p className="add-pc-problem">{failure.title}</p>
-          <p className="relay-shell-copy">{failure.copy}</p>
+          {failure.copy && <p className="relay-shell-copy">{failure.copy}</p>}
           {failure.detail !== null && <p className="relay-shell-detail"><code>{failure.detail}</code></p>}
         </div>
       );

@@ -621,7 +621,7 @@ it.each([
   });
 });
 
-it("T34, T53, P17: the held device shows the PC's deadline and retries when it expires", async () => {
+it("T34, T53, P17: the held device shows a neutral wait and retries when the PC's deadline expires", async () => {
   const delay = 4_321;
   const expired = Promise.withResolvers<boolean | undefined>();
   let attempts = 0;
@@ -636,15 +636,17 @@ it("T34, T53, P17: the held device shows the PC's deadline and retries when it e
   await run.openPage();
   expect(run.current().state.kind).toBe("connecting");
   const screen = renderToStaticMarkup(createElement(SettingsProvider, null, createElement(RelayShell, run.current())));
-  expect(screen).toContain('class="join-wait"');
-  expect(screen).toContain("opens in 5 s");
+  expect(screen).toContain('role="status">Waiting for Desk…');
+  expect(screen).not.toMatch(/<button[^>]*>\s*(?:Not me|Approve|Allow|It's me)\s*<\/button>/i);
   jest.advanceTimersByTime(delay - 1);
   expect(attempts).toBe(1);
   jest.advanceTimersByTime(1);
   expect(await expired.promise).toBe(true);
 });
 
-it.each<HoldState>([{ reason: "catching_up" }, { reason: "join_hold", until: null }])("P7, T53: a temporary hold without a deadline retries: $reason", async (hold) => {
+it.each<HoldState>([
+  { reason: "catching_up" }, { reason: "join_hold", until: null }, { reason: "approval", request: "a".repeat(32) },
+])("P7, T53: a temporary hold retries without notifying other devices: $reason", async (hold) => {
   let attempts = 0;
   const run = await accountPc({ open: async (offer) => {
     if (++attempts === 1) throw refused("held", hold);
@@ -656,9 +658,13 @@ it.each<HoldState>([{ reason: "catching_up" }, { reason: "join_hold", until: nul
   await run.openPage();
   jest.advanceTimersByTime(999);
   expect({ kind: run.current().state.kind, attempts }).toEqual({ kind: "connecting", attempts: 1 });
+  const screen = renderToStaticMarkup(createElement(SettingsProvider, null, createElement(RelayShell, run.current())));
+  expect(screen).toContain('role="status">Waiting for Desk…');
+  expect(screen).not.toMatch(/<button[^>]*>\s*(?:Not me|Approve|Allow|It's me)\s*<\/button>/i);
   jest.advanceTimersByTime(1);
   await run.appOpened;
   expect({ attempts, apps: run.apps(), navigations: run.navigations }).toEqual({ attempts: 2, apps: 1, navigations: [] });
+  expect(run.requests).not.toContain("/v1/approval-requests");
 });
 
 it("T53: a hold deadline already past on this clock backs off rather than reconnecting immediately", async () => {

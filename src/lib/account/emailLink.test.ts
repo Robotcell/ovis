@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { FakeAccountService, METHOD_SETTLE_MS, WEB_REDIRECT } from "../../../shared/account-service-fake.ts";
 import { setup } from "../relay/accountController.methods.test-helpers.ts";
-import { accountMethods } from "../relay/accountMethods.ts";
 import { openPage } from "../page.fixture.ts";
 import { startDeviceSignIn } from "./deviceSignIn.ts";
 import { nativeSignIn } from "./native.ts";
@@ -248,20 +247,6 @@ describe("Not me", () => {
     await expect(caller.notMe(target)).rejects.toMatchObject({ status, code });
   });
 
-  it("falls back to the ordinary removal once the method has settled", async () => {
-    const { signIn, advance, fake } = world();
-    await signIn("github");
-    await signIn("google");
-    advance(METHOD_SETTLE_MS + HOUR);
-    const made = await signIn("github");
-    const methods = accountMethods(made.service, { store: made.store, service: SERVICE, open: () => {}, changed: async () => {}, refresh: async () => {}, register: async () => {} });
-    await methods.notMe("google", made.session);
-    expect(methods.last).toMatchObject({ account: "acct_made", provider: "google", error: null });
-    const list = await made.service.identities();
-    expect(list.identities.map(({ provider }) => provider)).toEqual(["github"]);
-    expect(list.history[0]).toEqual(expect.not.objectContaining({ how: expect.anything() }));
-    expect(fake.denied("acct_made", "google")).toBe(true);
-  });
 });
 
 describe("Sign in with Apple in the iOS app", () => {

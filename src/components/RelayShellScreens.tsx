@@ -335,7 +335,7 @@ export function RelayShellCardContent({ props, other = null }: RelayShellCardCon
         <>
           {state.pairing && <SheepMascot screen="refused" size={56} badge />}
           <h1 className="relay-shell-title">{failure.title}</h1>
-          <p className="relay-shell-copy">{failure.copy}</p>
+          {failure.copy && <p className="relay-shell-copy">{failure.copy}</p>}
           {failure.detail !== null && <p className="relay-shell-detail"><code>{failure.detail}</code></p>}
           {state.failure === "identity-changed" ? (
             <>

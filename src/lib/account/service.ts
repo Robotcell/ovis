@@ -14,7 +14,6 @@ import { isWssOrigin } from "../../../shared/relay-offer.ts";
 import { toBase64Url } from "../../../shared/relay-pair-sas.ts";
 import { GLOBAL_APP } from "../../../shared/relay-regions.ts";
 import { identityAnswer, type AccountIdentityList } from "./identityAnswers.ts";
-import { deviceSignins } from "./deviceSignins.ts";
 import { registeredDevices } from "./registeredDevices.ts";
 import type { PcProofFields } from "./pcProof.ts";
 import type { AccountKey, AccountLock, AccountProvider, AccountSession, AccountStore, Doorbell, LinkSignIn } from "./store.ts";
@@ -548,7 +547,6 @@ export class AccountService {
     const body = await this.call("GET", "/v1/pcs", undefined, signal, again);
     const pcs = isRecord(body) && Array.isArray(body.pcs) ? body.pcs : null;
     if (pcs === null) throw new AccountServiceError(502, "invalid_answer", "The account service sent no PC list");
-    if (isRecord(body) && body.approval_waiting === true && typeof window !== "undefined") window.dispatchEvent(new Event("ovis-account-approval-waiting"));
     // a row the service marks unconfirmed is never the account's here, whatever asked for it
     return pcs.map(parsePc).filter((pc): pc is DirectoryPc => pc !== null && pc.unconfirmed !== true);
   }
@@ -782,10 +780,6 @@ export class AccountService {
         : { country: null, city: null };
       return [{ key: entry.key, label, server_id: entry.server_id, at: entry.at, os: accountOsOf(entry.os), ...place }];
     });
-  }
-
-  async deviceSignins(signal: AbortSignal) {
-    return deviceSignins(await this.call("GET", "/v1/admissions?include=device-signins", undefined, signal));
   }
 
   async askListedApproval(server_id: string, request: string, key: string, os: AccountOs | null): Promise<void> {

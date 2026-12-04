@@ -24,7 +24,7 @@ import { setTransport } from "../transport.ts";
 import { takeEntryUrl, watchNavigation } from "./boot.ts";
 import { nativeDirectSocket, nativeDirectTailnet } from "./directSocket.ts";
 import { enrollmentOf, indexedDeviceStore, indexedPendingPush, ServerIdentityChangedError, type RelayDevice } from "./device.ts";
-import { approvalAskDue, holdWaitMs } from "./joinHold.ts";
+import { holdWaitMs } from "./joinHold.ts";
 import { signInEntry, failureOf, forgedOffer, forgetsDevice, iosBrowserTab, keyMismatch, offerOf, pairsAgainWithoutKey, shellEntry, sheetContext, keepSheetContext, typedJoin, keepTypedJoin, oldDashboardHash, keepConfirmedPc, takeConfirmedPc, keepDeviceOnlyPc, deviceOnlyPc, keepConfirmedSignIn, confirmedSignIn, markRemovedPc, keepPairingReturn, takePairingReturn, offerDigest, keepTypedCode, typedCode } from "./shellState.ts";
 import { setPcNewness, type PcNewness } from "./newPcHere.ts";
 import type { AccountView, Attempt, RelayShellMount, RelayShellState, SheetJoin } from "./shellState.ts";
@@ -363,7 +363,6 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     offered: account.listed,
     addMethod: async (provider, shown) => { await account.addMethod(provider, shown, entry.serverId ?? undefined); },
     removeMethod: account.removeMethod,
-    notMe: account.notMe,
     methodsChange: () => account.methodsChange,
     deleteAccount: async () => {
       await account.deleteAccount();
@@ -750,7 +749,6 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
       console.warn("Ovis: this session was not written to the device's record of its PCs", error instanceof Error ? error.name : error);
     }
   };
-  let lastApproval: { request: string; asked: number } | undefined;
   const failed = async (error: unknown, attempt: Attempt): Promise<void> => {
     if (last !== attempt) return;
     comparison = null;
@@ -781,14 +779,9 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
         case "wait": {
           show({ kind: "connecting", name: attempt.offer.name ?? null, hold: step.hold });
           if (step.hold.reason === "frozen") return;
-          if (step.hold.reason === "approval" && attempt.accountOpen && approvalAskDue(lastApproval, step.hold.request, Date.now())) {
-            lastApproval = { request: step.hold.request, asked: Date.now() };
-            void account.askListedApproval(attempt.offer.server_id, step.hold.request, attempt.accountOpen)
-              .catch((reason: unknown) => console.warn("Ovis: could not notify the other devices", reason instanceof Error ? reason.name : reason));
-          }
           const remainingMs = holdWaitMs(step.hold, Date.now()) ?? 0;
           const retryMs = attempt.holdRetryMs ?? HOLD_RETRY_MIN_MS;
-          // The refusal closes the channel, so retry to learn if It's me ended the hold early (OD3).
+          // The refusal closes the channel, so retry in case the PC starts accepting this device.
           // Back off from one second, capped by any remaining time on this PC's deadline.
           holdTimer = setTimeout(() => {
             if (last === attempt) void connect({ ...attempt, holdRetryMs: Math.min(HOLD_RETRY_MAX_MS, retryMs * 2) });

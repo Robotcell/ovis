@@ -54,8 +54,7 @@ export function relayFailureText(t: Translate, failure: RelayFailure, name: stri
     case "unverified-device": return { title: t("{name} could not check this device with your account", { name }), copy: t("Wait a few minutes, then show a new QR code on {name} and scan it.", { name }), detail: filtered, retry: false };
     case "account-unreachable": return { title: t("{name} could not reach your Ovis account", { name }), copy: t("{name} lets your account's devices in only after the account service confirms it is still in your account, and the service did not answer. Try again in a moment. A device paired with {name} itself still connects.", { name }), detail: filtered, retry: true };
     case "account-readd": return { title: t("Add {name} to your account again", { name }), copy: t("{name} is no longer in your Ovis account. On {name}, open Settings → PCs & devices and add it to your account again, then try again here.", { name }), detail: filtered, retry: true };
-    // the PC keeps this very device out (a block there): not "not added to your account"
-    case "list-pc-held": return { title: t("{name} keeps this device out for now", { name }), copy: t("A device was blocked on {name}, and until that block is lifted {name} keeps out every device that came after it, even one your account's list holds. Lift the block on an older device of your account, or run ovis recover on {name}. This device opens {name} after that.", { name }), detail: filtered, retry: true };
+    case "list-pc-held": return { title: t("{name} is not ready to connect", { name }), copy: "", detail: null, retry: true };
     case "scan-expired": return { title: t("The QR code ran out while you signed in"), copy: t("Show a new QR code on {name} and scan it.", { name }), detail: filtered, retry: false };
   }
 }
