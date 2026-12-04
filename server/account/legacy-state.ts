@@ -29,7 +29,9 @@ function saved(dir: string, name: string): unknown {
   if (!regular(dir, name)) return undefined;
   const unsafe = privateStateRefusal(path, process.platform, process.getuid?.(), false);
   if (unsafe !== null) throw new Error(unsafe);
-  return JSON.parse(readFileSync(path, "utf8"));
+  const text = readFileSync(path, "utf8");
+  try { return JSON.parse(text); }
+  catch (error) { throw new SyntaxError(`Invalid JSON in ${name}`, { cause: error }); }
 }
 
 function previousJournal(dir: string): unknown {
@@ -76,8 +78,9 @@ export function mergeLocalRevokes(active: string, sibling: string): string | nul
   } catch (error) { return `Cannot merge local Revokes: ${error instanceof Error ? error.message : String(error)}`; }
 }
 
-function cleanup(dir: string): void {
+function cleanup(dir: string, preserveEvidence = false): void {
   for (const name of RETIRED) {
+    if (preserveEvidence && name === "account-removed.json") continue;
     try { if (regular(dir, name)) rmSync(join(dir, name)); } catch { /* The running server never reads retired files. */ }
   }
 }
@@ -95,7 +98,15 @@ export function migrateAccountState(dir: string): string | null {
       cleanup(dir); return null;
     }
     const projected = [...tombs(canonical), ...tombs(pending, "account-tombstones.pending.json")];
-    const old = saved(dir, "account-removed.json");
+    let old: unknown;
+    let preserveEvidence = false;
+    try { old = saved(dir, "account-removed.json"); }
+    catch (error) {
+      // Do not consume a corrupt or nonregular rollback file. The current, validated local deny store is authoritative.
+      // Without a converted deny store we cannot establish which local Revokes the old file held.
+      if (!migrated) throw error;
+      preserveEvidence = true;
+    }
     const evidence = old === undefined ? undefined : parseEvidence(old);
     const localHistory = isJsonObject(old) && (old.revokes !== undefined || old.unrevokes !== undefined)
       ? parseEvidence({ v: 1, markers: [], revokes: old.revokes, unrevokes: old.unrevokes }) : undefined;
@@ -162,7 +173,7 @@ export function migrateAccountState(dir: string): string | null {
     // Last durable write is the migration marker. Undeletable legacy evidence cannot recreate a cleared Revoke later.
     writePrivateState(join(dir, "account-tombstones.json"), { v: 2, tombstones: [...local.values()], restored: [...new Set([...ended, ...restored(canonical)])] });
     if (pending !== undefined) rmSync(join(dir, "account-tombstones.pending.json"), { force: true });
-    cleanup(dir);
+    cleanup(dir, preserveEvidence);
     return null;
   } catch (error) {
     return `Local Revoke migration in ${dir} did not finish: ${error instanceof Error ? error.message : String(error)}`;

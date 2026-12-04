@@ -7,7 +7,6 @@ import { FakeAccountService } from "../../shared/account-service-fake.ts";
 import { createServer } from "../index.ts";
 import { rotateRelayIdentity } from "../relay/identity.ts";
 import { bounded, relayConnection } from "../relay/test-helpers.ts";
-import { JOIN_HOLD_MS } from "./join-hold.ts";
 import { ACCOUNT, registerSnapshotPc } from "./listed-pc.test-helpers.ts";
 import { ask, phone } from "./pairing.test-helpers.ts";
 import { credentialStatus, hasReleaseFixtures, v057Fixture } from "./step2-upgrade-v057.test-helpers.ts";
@@ -19,7 +18,7 @@ beforeAll(async () => { if (available) release = await v057Fixture(join(root, "r
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 test.skipIf(!available).each(["lock", "held-key"] as const)(
-  "release standing policy survives upgrade, ending, and offline restart: %s", async policy => {
+  "a real release’s %s no longer refuses an eligible phone after upgrade and restart", async policy => {
     const stateDir = mkdtempSync(join(root, "pc-"));
     const service = new FakeAccountService();
     service.opensAll = true;
@@ -31,8 +30,7 @@ test.skipIf(!available).each(["lock", "held-key"] as const)(
     service.registerDevice(ACCOUNT, target.spki, "Target");
     service.registerDevice(ACCOUNT, listed.spki, "Listed phone");
     const epoch = Date.now();
-    let time = epoch;
-    const wall = spyOn(Date, "now").mockImplementation(() => time);
+    const wall = spyOn(Date, "now").mockReturnValue(epoch);
     let online = true;
     const accountService = { url: "https://account.test", fetch: (request: Request) =>
       online ? service.fetch(request) : Promise.reject(new TypeError("fixture offline")) };
@@ -108,7 +106,7 @@ test.skipIf(!available).each(["lock", "held-key"] as const)(
     try {
       expect([await credentialStatus(upgraded.port, cookie), await credentialStatus(upgraded.port, olderCookie)]).toEqual(expected);
       if (policy === "held-key") expect(upgraded.context.services.devices.sessionRow(listedId)).toBeNull();
-      else if (policy === "lock") await confirm(upgraded, nextScreen.writer, await post(upgraded, "/api/account/unlock", { lock }));
+      else if (policy === "lock") expect((await post(upgraded, "/api/account/unlock", { lock })).status).toBe(404);
     } finally {
       await upgraded.stop();
       nextScreen.writer.releaseLock();
@@ -122,16 +120,13 @@ test.skipIf(!available).each(["lock", "held-key"] as const)(
       expect(await restarted.context.services.accountMailbox.readSnapshot()).toMatchObject({ committed: true });
       expect(await statuses()).toEqual(expected);
       if (policy === "lock" && targetId) expect(restarted.context.services.devices.sessionRow(targetId)).toBeNull();
-      if (policy === "held-key") {
-        expect(restarted.context.services.devices.sessionRow(listedId)).toBeNull();
-        time += JOIN_HOLD_MS + 1;
-        const closes: (() => void)[] = [];
-        try {
-          const link = await relayConnection({ stateDir, app: restarted, closes, close: () => {} }, { serverId });
-          await bounded(link.auth({ id: listedId, publicKey: listed.spki, keys: listed.keys }));
-          expect((await ask(link, "/api/devices")).status).toBe(200);
-        } finally { for (const close of closes) close(); }
-      }
+      expect(restarted.context.services.devices.sessionRow(listedId)?.key).toBe(listed.spki);
+      const closes: (() => void)[] = [];
+      try {
+        const link = await relayConnection({ stateDir, app: restarted, closes, close: () => {} }, { serverId });
+        await bounded(link.auth({ id: listedId, publicKey: listed.spki, keys: listed.keys }));
+        expect((await ask(link, "/api/devices")).status).toBe(200);
+      } finally { for (const close of closes) close(); }
     } finally {
       await restarted.stop();
       wall.mockRestore();

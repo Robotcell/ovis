@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DeviceJournal, JOURNAL_FILE } from "./device-journal.ts";
 import { privateStateFs } from "../private-state.ts";
 import { ACCOUNT_DEVICES_FILE } from "./account-devices.ts";
 import { parseAccountDevicesFile } from "../../shared/account-snapshot.ts";
@@ -18,16 +17,13 @@ const listedPc = () => createListedPc(close => closes.push(close));
 
 describe("S2-25 an account-joined sign-in over the relay (S25)", () => {
 
-  test.each([
-    ["revoke", JOURNAL_FILE], ["remove", JOURNAL_FILE], ["remove", ACCOUNT_DEVICES_FILE],
-    ["revoke_all", ACCOUNT_DEVICES_FILE],
-  ] as const)("P8, T41: offline restart records %s once after replacement of %s failed", async (act, file) => {
+  test.each(["revoke", "remove", "revoke_all"] as const)("offline restart preserves %s after the listed cache cannot be replaced", async act => {
     const { fixture, device, member, serverId } = await listedPc();
     const { devices } = fixture.app.context.services;
     const { stateDir } = fixture;
     const rename = privateStateFs.renameSync;
     const fault = spyOn(privateStateFs, "renameSync").mockImplementation((from, to) => {
-      if (to === join(stateDir, file)) throw new Error("replacement failed");
+      if (to === join(stateDir, ACCOUNT_DEVICES_FILE)) throw new Error("replacement failed");
       rename(from, to);
     });
     try {
@@ -44,65 +40,31 @@ describe("S2-25 an account-joined sign-in over the relay (S25)", () => {
     } finally { fault.mockRestore(); }
     expect(devices.has(device.id)).toBe(false);
     const registry = () => parseAccountDevicesFile(JSON.parse(readFileSync(join(stateDir, ACCOUNT_DEVICES_FILE), "utf8"))).devices;
-    if (act !== "revoke") expect(registry().map(row => row.id)).toEqual([device.id]);
+    expect(registry().map(row => row.id)).toEqual([device.id]);
     fixture.app.stop();
     const recovered = relayFixture(false, { stateDir, accountOpensAll: true, accountService: { url: "off" } });
     try {
       const restarted = recovered.app.context.services.devices;
-      expect(restarted.isTombstoned(device.publicKey)).toBe(true);
+      expect(restarted.isTombstoned(device.publicKey)).toBe(act !== "remove");
       expect(restarted.has(member.id)).toBe(act !== "revoke_all");
       expect(restarted.has(device.id)).toBe(false);
       expect(registry()).toEqual([]);
-      const history = DeviceJournal.open(stateDir).entries().filter(entry => entry.row === device.id);
-      expect(history.map(({ kind, how }) => [kind, how])).toEqual([["admit", "list"], ["drop", act]]);
+      expect(existsSync(join(stateDir, "device-journal.json"))).toBe(false);
     } finally { recovered.app.stop(); }
   });
 
-  test.each(["before", "after"] as const)("P8, T41: startup finishes an account revoke interrupted %s its journal write", async (cut) => {
-    const { fixture, device, member } = await listedPc();
-    const { devices } = fixture.app.context.services;
-    const path = join(fixture.stateDir, ACCOUNT_DEVICES_FILE);
-    const checkpoint = `${path}.at-interrupt`;
-    const append = DeviceJournal.prototype.append;
-    const failure = spyOn(DeviceJournal.prototype, "append").mockImplementation(function (this: DeviceJournal, entry) {
-      if (entry.kind === "drop" && entry.how === "revoke") {
-        copyFileSync(path, checkpoint);
-        if (cut === "after") append.call(this, entry);
-        throw new Error("journal unavailable");
-      }
-      return append.call(this, entry);
-    });
-    try { expect(() => devices.revoke(device.id)).toThrow("journal unavailable"); } finally { failure.mockRestore(); }
-    const knownAfterFailure = devices.has(device.id);
-    expect(devices.isTombstoned(device.publicKey)).toBe(true);
-    fixture.app.stop();
-    // A process stop at the checkpoint runs no final registry write.
-    copyFileSync(checkpoint, path);
-    const recovered = relayFixture(false, { stateDir: fixture.stateDir, accountOpensAll: true, accountService: { url: "off" } });
-    try {
-      const rows = parseAccountDevicesFile(JSON.parse(readFileSync(path, "utf8"))).devices;
-      const restarted = recovered.app.context.services.devices;
-      expect({ knownAfterFailure, persisted: rows.map(row => row.id), knownAfterRestart: restarted.has(device.id) })
-        .toEqual({ knownAfterFailure: false, persisted: [], knownAfterRestart: false });
-      expect(restarted.isTombstoned(device.publicKey)).toBe(true);
-      expect(restarted.has(member.id)).toBe(true);
-      const history = DeviceJournal.open(fixture.stateDir).entries().filter(entry => entry.row === device.id);
-      expect(history.map(({ kind, how }) => [kind, how])).toEqual([["admit", "list"], ["drop", "revoke"]]);
-    } finally { recovered.app.stop(); }
-  });
-
-  test("T20, P8: revoke-all intent and all session closes survive a failed account drop journal", async () => {
+  test("T20, P8: revoke-all intent and all session closes survive a failed account registry write", async () => {
     const { fixture, device, member } = await listedPc();
     const { devices } = fixture.app.context.services;
     const intent = join(fixture.stateDir, "revoke-all.json");
     const closedWithDeny: string[] = [];
     for (const id of [member.id, device.id]) devices.onRevoke(id, () => { if (existsSync(intent)) closedWithDeny.push(id); });
-    const append = DeviceJournal.prototype.append;
-    const failure = spyOn(DeviceJournal.prototype, "append").mockImplementation(function (this: DeviceJournal, entry) {
-      if (entry.kind === "drop" && entry.how === "revoke_all") throw new Error("journal unavailable");
-      return append.call(this, entry);
+    const replace = privateStateFs.renameSync;
+    const fault = spyOn(privateStateFs, "renameSync").mockImplementation((from, to) => {
+      if (to === join(fixture.stateDir, ACCOUNT_DEVICES_FILE)) throw new Error("cache unavailable");
+      replace(from, to);
     });
-    try { expect(() => devices.revokeAll()).toThrow("journal unavailable"); } finally { failure.mockRestore(); }
+    try { expect(() => devices.revokeAll()).toThrow("cache unavailable"); } finally { fault.mockRestore(); }
     expect(closedWithDeny.sort()).toEqual([member.id, device.id].sort());
     expect(devices.has(member.id)).toBe(false);
     expect(existsSync(intent)).toBe(true);
@@ -127,7 +89,7 @@ describe("S2-25 an account-joined sign-in over the relay (S25)", () => {
         expect(await applyAccountRecords(services.devices, [record], serverId)).toMatchObject([{ outcome: "applied" }]);
       }
       expect(await services.accountMailbox.readSnapshot()).toMatchObject({ committed: true });
-      expect(services.devices.isTombstoned(device.publicKey)).toBe(true);
+      expect(services.devices.isTombstoned(device.publicKey)).toBe(deny === "local revoke");
       expect(services.devices.has(device.id)).toBe(false);
     });
   }

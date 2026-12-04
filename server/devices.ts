@@ -934,6 +934,8 @@ export class DeviceStore {
       writePrivateState(this.tombstonePath, { v: 1, tombstones });
       this.tombstones = tombstones;
     }
+    const revoked = this.joinedRows?.rows().filter(row => this.isTombstoned(row.key)) ?? [];
+    if (revoked.length) this.joinedRows?.removeRows(revoked.map(row => row.id), "revoke", undefined, true);
     const devices = this.devices.filter((d) => !this.stale(d));
     if (devices.length !== this.devices.length) {
       const gate = this.gateClosedAt ?? this.devices[0]?.created_at ?? null;
@@ -2690,6 +2692,11 @@ export class DeviceStore {
       // what a later link reads to tell a member's approval from a code a device outside the account started
       ...(addedBy !== undefined && approvedIn !== undefined ? { member_approved_in: approvedIn } : {}),
     };
+    // A member vouched for a PC after server proof and digit comparison, not for a device key on the snapshot.
+    // Keep that provenance across AUTH and restart. Only the vouched-PC path issues a watch row here.
+    if (role === "watch" && digits && addedBy !== undefined && approvedIn !== undefined && this.pc) {
+      device.origin = this.pc.admit("remote", "digits", this.relayKeyOf(addedBy) ?? null, now);
+    }
     const enrolled = !codeSpent && addedBy !== undefined && approvedIn !== undefined
       ? this.enrollApproved(device, this.relayKeyOf(addedBy), now)
       : this.enroll(device, now, [], codeSpent, { ...(digits === undefined ? {} : { digits }), pairingHere });
