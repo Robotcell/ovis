@@ -52,6 +52,7 @@ async function withPendingDevices(
   install("history", page.window.history);
   install("matchMedia", matchMedia);
   install("HTMLElement", page.window.HTMLElement);
+  install("Node", page.window.Node);
   install("requestAnimationFrame", page.window.requestAnimationFrame.bind(page.window));
   install("cancelAnimationFrame", page.window.cancelAnimationFrame.bind(page.window));
   install("MutationObserver", class { observe() {} disconnect() {} });
@@ -96,12 +97,12 @@ async function withPendingDevices(
   await check({ page, get laptop() { return localWires.at(-1) ?? laptop; } });
 }
 
-it.each(["local link reconnects", "page becomes visible"])("#4457: shows a waiting join without the next poll when the %s", async (trigger) => {
+it.each(["local link reconnects", "page becomes visible"])("#4457: shows a waiting local pairing without the next poll when the %s", async (trigger) => {
   jest.useFakeTimers();
   let waiting: readonly OwnJoinRequest[] = [];
   await withPendingDevices({ ownJoins: () => Response.json({ joins: waiting }) }, async (fixture) => {
     const { page, laptop } = fixture;
-    const cards = () => page.container.querySelectorAll('[data-testid="own-join-card"]');
+    const cards = () => page.container.querySelectorAll('[data-testid="relay-pairing-prompt"][data-own-window="join"]');
     expect(cards()).toHaveLength(0);
     if (trigger === "local link reconnects") {
       await act(async () => { laptop.close(); jest.advanceTimersByTime(backoffDelay(0)); });
@@ -110,7 +111,7 @@ it.each(["local link reconnects", "page becomes visible"])("#4457: shows a waiti
       Object.defineProperty(page.window.document, "hidden", { configurable: true, value: true });
       await act(async () => { page.window.document.dispatchEvent(new page.window.Event("visibilitychange")); });
     }
-    waiting = [{ id: "waiting-join", label: "Phone", asked_at: new Date().toISOString(), left_ms: 60_000 }];
+    waiting = [{ id: "waiting-join", label: "Phone", digits: "123456", asked_at: new Date().toISOString(), left_ms: 60_000 }];
     await act(async () => {
       if (trigger === "local link reconnects") fixture.laptop.open();
       else {
@@ -118,7 +119,7 @@ it.each(["local link reconnects", "page becomes visible"])("#4457: shows a waiti
         page.window.document.dispatchEvent(new page.window.Event("visibilitychange"));
       }
     });
-    expect([...cards()].map((card) => card.getAttribute("data-join"))).toEqual(["waiting-join"]);
+    expect([...cards()].map((card) => card.querySelector(".relay-pairing-digits")?.textContent?.replace(/\s/g, ""))).toEqual(["123456"]);
   });
 });
 
@@ -126,7 +127,7 @@ it.each([
   ["locked before reconnect", "locked", true],
   ["locked while reconnect read is pending", "locked", false],
   ["own window refusal while reconnect read is pending", "own_window_required", false],
-] as const)("#4457: a waiting join still appears after %s", async (_scenario, code, answerBeforeReconnect) => {
+] as const)("#4457: a waiting local pairing still appears after %s", async (_scenario, code, answerBeforeReconnect) => {
   jest.useFakeTimers();
   let readJoins: () => Response | Promise<Response> = () => Response.json({ joins: [] });
   await withPendingDevices({ ownJoins: () => readJoins() }, async (fixture) => {
@@ -145,11 +146,11 @@ it.each([
     await act(async () => { fixture.laptop.open(); });
     if (!answerBeforeReconnect) await act(async () => { refuse(); });
     await act(async () => {
-      reconnect.resolve(Response.json({ joins: [{ id: "waiting-join", label: "Phone", asked_at: new Date().toISOString(), left_ms: 60_000 }] }));
+      reconnect.resolve(Response.json({ joins: [{ id: "waiting-join", label: "Phone", digits: "123456", asked_at: new Date().toISOString(), left_ms: 60_000 }] }));
     });
-    const card = '[data-testid="own-join-card"]';
+    const card = '[data-testid="relay-pairing-prompt"][data-own-window="join"]';
     expect(reconnectReads).toBe(1);
-    expect([...page.container.querySelectorAll(card)].map((node) => node.getAttribute("data-join"))).toEqual(["waiting-join"]);
+    expect([...page.container.querySelectorAll(card)].map((node) => node.querySelector(".relay-pairing-digits")?.textContent?.replace(/\s/g, ""))).toEqual(["123456"]);
     readJoins = () => Response.json({ joins: [] });
     await act(async () => { show(); });
     expect(page.container.querySelectorAll(card)).toHaveLength(0);

@@ -57,7 +57,6 @@ export interface RelayShellProps {
   onSignInAgain?: (provider: AccountProvider) => void;
   sheetJoin?: { mode: "new" | "join"; server_id: string } | null;
   /** that sheet's typed comparison, for a PC that shows no number: the same request goes on as a join, with this device's digits */
-  onJoinInstead?: () => void;
   /** that join is the one a sign-in's launch asked by itself (#16): it waits on one plain screen, not the sheet */
   launchJoin?: boolean;
   /** Check again over My PCs when none of the account's PCs is on (`waitPc`): the sign-in's launch once more */
@@ -165,7 +164,7 @@ export function ReadyCheckpoint({ open, cancel, state, retry }: { readonly open:
 }
 
 export function RelayShell(props: RelayShellProps) {
-  const { state, pcStatus, onRefreshAccount, scoped, onPair, onRetry, onCancel, onBack, onMatch, onCodeStart, onCodeSubmit, onCodeMatch, onOpenPc, onSignIn, sheetJoin = null, onJoinInstead, accountProviders } = props;
+  const { state, pcStatus, onRefreshAccount, scoped, onPair, onRetry, onCancel, onBack, onMatch, onCodeStart, onCodeSubmit, onCodeMatch, onOpenPc, onSignIn, sheetJoin = null, accountProviders } = props;
   const t = useT();
   const [cachedAccount, setCachedAccount] = useState<AccountView | null>(null);
   // a notice on this page confirmed or removed one of the account's PCs: My PCs reads them again at once
@@ -396,7 +395,7 @@ export function RelayShell(props: RelayShellProps) {
     const joining: MyPc = { server_id: sheetJoin.server_id, name: pc, state: "needs-approval", last_seen_at: null, added_at: null, listed: true, paired: false, linked: false };
     return (
       <main className="relay-shell-screen relay-add-screen" data-relay-state={stateName}>
-        <AddPcSheet mode={sheetJoin.mode} pc={joining} state={state} onJoin={() => {}} onPair={onPair} onMatch={onMatch} onRetry={onRetry} {...(onOpenPc ? { onOpenPc } : {})} onCancel={onCancel} onClose={onBack} {...(sheetJoin.mode === "new" && onJoinInstead ? { onAskToJoin: onJoinInstead } : {})} />
+        <AddPcSheet mode={sheetJoin.mode} pc={joining} state={state} onJoin={() => {}} onPair={onPair} onMatch={onMatch} onRetry={onRetry} {...(onOpenPc ? { onOpenPc } : {})} onCancel={onCancel} onClose={onBack} />
       </main>
     );
   }

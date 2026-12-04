@@ -274,8 +274,6 @@ export const DEVICES_KO: Record<string, string> = {
   "Key {fingerprint}": "키 {fingerprint}",
   "{count} older notices from {pc} were cleared before this device saw them.": "{pc}의 오래된 알림 {count}개는 이 기기가 보기 전에 지워졌어요.",
   "An older notice from {pc} was cleared before this device saw it.": "{pc}의 오래된 알림 1개는 이 기기가 보기 전에 지워졌어요.",
-  "It's me": "나예요",
-  "{pc} did not accept It's me from this device.": "{pc}에서 이 기기의 '나예요'를 받지 않았어요.",
   "Waiting for {pc}…": "{pc} 응답을 기다리는 중…",
   "Waiting for this PC's screen. Approve only a key whose fingerprint your device shows too.": "이 PC 화면의 확인을 기다리는 중이에요. 기기에도 같은 지문이 보일 때만 승인하세요.",
   "Says it is {name}": "{name} · 기기가 밝힌 이름",

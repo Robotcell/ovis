@@ -12,7 +12,6 @@ import { inRelayShell, useRelay, type RelayState } from "../lib/useRelay.ts";
 import { serverIdOfPath, shellMode } from "../lib/shellMode.ts";
 import { useSettings } from "../lib/settings.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
-import { OwnJoins } from "./OwnJoins.tsx";
 import { ListReason } from "./ListReason.tsx";
 import { SettingsFold, SettingsGroup, SettingsQuery, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import { PcLoadSetting } from "./MachineStats.tsx";
@@ -183,7 +182,6 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
 
       <SettingsGroup section="devices">
         <ListReason />
-        <OwnJoins />
         <div className="settings-item my-devices">
           <MyPcRows machines={machines} account={account.account} accountPcs={account.pcs} accountReachable={account.reachable} onAccountChanged={readAccountAgain} watching={watching}
             relayKey={`${relay.status?.phase ?? ""}:${identityResets}`} onSetup={connectPc}>

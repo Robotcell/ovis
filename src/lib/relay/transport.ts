@@ -73,7 +73,7 @@ function untilClosed(inner: RelaySocket, closed: () => void): RelaySocket {
   };
 }
 
-/** Whether another attempt could only fail the same way: the device was revoked or never paired, the PC's identity or protocol changed, or the offer is unsafe. */
+/** Whether to hand a refusal back to the shell rather than retry it on this transport. The shell retries account holds and temporary refusals with the same key. */
 export function isFatalRelayError(error: unknown, accountOpensAll = false): error is Error {
   if (error instanceof ServerIdentityChangedError || error instanceof UnsafeRelayDestinationError || error instanceof AccountOpenUnsupportedError) return true;
   // the relay takes no new device for this PC while its account is past its limits: only a later try can differ

@@ -274,8 +274,6 @@ export const DEVICES_JA: Record<string, string> = {
   "Key {fingerprint}": "キー {fingerprint}",
   "{count} older notices from {pc} were cleared before this device saw them.": "{pc} の古いお知らせ {count} 件は、このデバイスが見る前に消去されました。",
   "An older notice from {pc} was cleared before this device saw it.": "{pc} の古いお知らせ 1 件は、このデバイスが見る前に消去されました。",
-  "It's me": "自分です",
-  "{pc} did not accept It's me from this device.": "{pc} はこのデバイスからの「自分です」を受け付けませんでした。",
   "Waiting for {pc}…": "{pc} の応答を待っています…",
   "Waiting for this PC's screen. Approve only a key whose fingerprint your device shows too.": "この PC の画面での確認を待っています。デバイスにも同じフィンガープリントが表示される場合だけ承認してください。",
   "Says it is {name}": "{name} と名乗っています",

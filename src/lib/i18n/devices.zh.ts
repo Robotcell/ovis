@@ -274,8 +274,6 @@ export const DEVICES_ZH: Record<string, string> = {
   "Key {fingerprint}": "密钥 {fingerprint}",
   "{count} older notices from {pc} were cleared before this device saw them.": "{pc} 的 {count} 条较早通知在此设备看到之前已被清除。",
   "An older notice from {pc} was cleared before this device saw it.": "{pc} 的 1 条较早通知在此设备看到之前已被清除。",
-  "It's me": "是我",
-  "{pc} did not accept It's me from this device.": "{pc} 没有接受这台设备的“是我”。",
   "Waiting for {pc}…": "正在等待 {pc} 响应…",
   "Waiting for this PC's screen. Approve only a key whose fingerprint your device shows too.": "正在等待这台 PC 的屏幕确认。只有设备上显示相同指纹时才批准。",
   "Says it is {name}": "自称 {name}",

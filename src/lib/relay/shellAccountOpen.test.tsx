@@ -536,34 +536,43 @@ const refused = (code: string, hold?: HoldState) =>
   Object.assign(new MuxProtocolError("protocol_error", "PC refused"), { code, ...(hold === undefined ? {} : { hold }) });
 
 it.each([
-  ["account_unreachable", "account-unreachable"],
-  ["account_readd_required", "account-readd"],
-  ["internal_error", "list-pc-held"],
-] as const)("legacy account refusal: %s shows a neutral line, keeps the key, and starts no pairing", async (code, failure) => {
+  ["account_unreachable", undefined],
+  ["account_readd_required", undefined],
+  ["internal_error", undefined],
+  ["held", { reason: "frozen", block: "b".repeat(64) }],
+] as const)("legacy account refusal: %s waits and retries with the same key", async (code, hold) => {
   let attempts = 0;
-  const run = await accountPc({ open: async () => { attempts++; throw refused(code); } });
+  const run = await accountPc({ open: async (offer) => {
+    if (++attempts === 1) throw refused(code, hold);
+    return new class extends RelayTransport {
+      override get server() { return { version: "1.0.0", relayProtocol: RELAY_PROTOCOL }; }
+    }(offer);
+  } });
+  const key = await run.accountStore.get("signin_key");
+  jest.useFakeTimers();
   await run.openPage();
-  expect(run.current().state).toMatchObject({ kind: "failed", failure });
+  expect(run.current().state).toMatchObject({ kind: "connecting", waiting: true });
   const screen = renderToStaticMarkup(createElement(SettingsProvider, null, createElement(RelayShell, run.current())));
-  expect(screen).toContain("Desk is not ready to connect");
+  expect(screen).toContain("Waiting for Desk…");
   expect(screen).not.toMatch(/Not me|Approve|was removed|Add Desk to your account again/);
-  expect(screen).toContain("Try again");
-  expect({ attempts, navigations: run.navigations, key: (await run.accountStore.get("signin_key"))?.no }).toEqual({ attempts: 1, navigations: [], key: 7 });
+  jest.advanceTimersByTime(999);
+  expect(attempts).toBe(1);
+  jest.advanceTimersByTime(1);
+  await run.appOpened;
+  expect({ attempts, navigations: run.navigations, key: await run.accountStore.get("signin_key") }).toEqual({ attempts: 2, navigations: [], key });
 });
 
-it.each([
-  ["account_unreachable", "account-unreachable"],
-  ["account_readd_required", "account-readd"],
-] as const)("listing confirmation wire: %s in answer to AUTH reaches a client that offered the feature", async (code, failure) => {
+it.each(["account_unreachable", "account_readd_required"] as const)("listing confirmation wire: %s in answer to AUTH reaches a client that offered the feature", async (code) => {
   const offered: boolean[] = [];
   const run = await accountPc({ open: (offer, options, identity) => openRelayTransport(offer, {
     ...options, socket: () => accountOpenPeer(identity, { features: [ACCOUNT_OPENS_ALL_FEATURE], provisional: true,
       hello: (frame) => { offered.push(frame.payload.features.includes("account-listing-errors-1")); },
       auth: () => accountOpenRefusalFrame(code, code) }),
   }) });
+  jest.useFakeTimers();
   await run.openPage();
   const state = run.current().state;
-  expect<object>({ offered, screen: state.kind === "failed" ? state.failure : state.kind, navigations: run.navigations }).toEqual({ offered: [true], screen: failure, navigations: [] });
+  expect<object>({ offered, state, navigations: run.navigations }).toEqual({ offered: [true], state: expect.objectContaining({ kind: "connecting", waiting: true }), navigations: [] });
 });
 
 it("P18, T34: reloading after a lost registration reply opens the PC with the same sign-in key", async () => {

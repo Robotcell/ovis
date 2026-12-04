@@ -291,7 +291,7 @@ export function RelayShellCardContent({ props, other = null }: RelayShellCardCon
       {state.kind === "connecting" && !state.pairing && (
         <>
           <h1 className="relay-shell-title">{t("Connecting to {name}…", { name: pc })}</h1>
-          {state.hold === undefined ? <div className="relay-shell-wait"><div className="boot-spinner" aria-hidden="true" /></div> : <JoinWait pc={pc} hold={state.hold} />}
+          {state.waiting === true || state.hold !== undefined ? <JoinWait pc={pc} /> : <div className="relay-shell-wait"><div className="boot-spinner" aria-hidden="true" /></div>}
           <div className="relay-shell-actions"><button type="button" className="btn" onClick={onCancel}>{t("Cancel")}</button></div>
         </>
       )}

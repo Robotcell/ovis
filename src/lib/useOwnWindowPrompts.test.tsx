@@ -34,9 +34,8 @@ const settle = (): Promise<void> => act(async () => { for (let turn = 0; turn < 
 
 let page: Page;
 let prompts: readonly PromptPairing[] = [];
-let joins: readonly { id: string }[] = [];
 function Probe({ pairings, ownWindow = true, unlocked = true, machineSessions }: { pairings: readonly RelayPairingRequest[]; ownWindow?: boolean; unlocked?: boolean; machineSessions?: MachineSessionRegistry }) {
-  ({ prompts, joins } = useOwnWindowPrompts(pairings, [], { ownWindow, unlocked, machineSessions }));
+  ({ prompts } = useOwnWindowPrompts(pairings, [], { ownWindow, unlocked, machineSessions }));
   return null;
 }
 
@@ -73,16 +72,15 @@ it("puts a removed Tailscale device on this PC's own window alone, with its node
   expect(prompts.filter((prompt) => prompt.own_window === "tailnet")).toEqual([]);
 });
 
-it("#16: a members join (no digits) goes to the own window's card, not the tap prompts; a locked PC is not asked", async () => {
+it("ignores a legacy member approval without digits and reads local requests only while unlocked", async () => {
   await page.render(createElement(Probe, { pairings: [] }));
   await settle();
   expect(prompts.filter((prompt) => prompt.own_window !== "tailnet").map((prompt) => prompt.id)).toEqual(["join-1"]);
-  expect(joins.map((join) => join.id)).toEqual(["join-1", "join-2"]);
   const reads = joinReads;
   await page.render(createElement(Probe, { pairings: [], unlocked: false }));
   await settle();
   expect(joinReads).toBe(reads);
-  expect(joins).toEqual([]);
+  expect(prompts.filter((prompt) => prompt.own_window === "join")).toEqual([]);
 });
 
 it("reads the joins and the removed Tailscale device skipped while hidden at once when the page shows again", async () => {

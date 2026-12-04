@@ -6,12 +6,13 @@
 import type { HoldState } from "../../../shared/account-devices-api.ts";
 import { MuxProtocolError } from "../../../shared/relay-mux.ts";
 
-export type OpenRefusal = { readonly code: "held"; readonly hold: HoldState } | { readonly code: "not_listed" } | { readonly code: "admission" };
-export type OpenStep = { readonly kind: "wait"; readonly hold: HoldState } | { readonly kind: "retry" } | { readonly kind: "pair" };
+export type OpenRefusal = { readonly code: "held"; readonly hold: HoldState } | { readonly code: "not_listed" | "admission" | "unavailable" };
+export type OpenStep = { readonly kind: "wait"; readonly hold?: HoldState } | { readonly kind: "retry" } | { readonly kind: "pair" };
 
 export function nextOpenStep(refusal: OpenRefusal, triedAgain: boolean): OpenStep {
   switch (refusal.code) {
     case "held": return { kind: "wait", hold: refusal.hold };
+    case "unavailable": return { kind: "wait" };
     case "not_listed": return triedAgain ? { kind: "pair" } : { kind: "retry" };
     case "admission": return { kind: "pair" };
   }
@@ -25,6 +26,7 @@ export function openRefusalOf(error: unknown): OpenRefusal | null {
   if (!(error instanceof MuxProtocolError)) return null;
   const code: string = error.code;
   if (code === "not_listed" || code === "admission") return { code };
+  if (code === "account_unreachable" || code === "account_readd_required" || code === "internal_error") return { code: "unavailable" };
   const hold: unknown = (error as { hold?: unknown }).hold;
   if (code !== "held" || typeof hold !== "object" || hold === null || typeof (hold as { reason?: unknown }).reason !== "string") return null;
   return { code, hold: hold as HoldState };
