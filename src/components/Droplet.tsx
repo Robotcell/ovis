@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { X } from "lucide-react";
 import { flickVelocity, onDroplet, type PressSample, type QueuedDroplet } from "../lib/droplet.ts";
 import { useT } from "../lib/i18n.ts";
+import { useSettings } from "../lib/settings.ts";
 import { STATUS_WORD } from "../lib/status.ts";
 import { StatusMark } from "./StatusMark.tsx";
 import { AgentMark } from "./AgentMark.tsx";
@@ -22,6 +23,7 @@ function reducedMotion(): boolean {
 
 export function Droplet({ onOpen }: { onOpen: (machineId: string, paneId: string) => void }) {
   const t = useT();
+  const { settings } = useSettings();
   const [current, setCurrent] = useState<QueuedDroplet | null>(null);
   const [phase, setPhase] = useState<Phase>("in");
   const [drag, setDrag] = useState(0);
@@ -187,7 +189,7 @@ export function Droplet({ onOpen }: { onOpen: (machineId: string, paneId: string
           <span className="droplet-detail">{detail}</span>
         </span>
         {current.kind === "blocked" || current.kind === "done"
-          ? <span className="droplet-dot droplet-state" data-status={current.kind} aria-hidden="true"><StatusMark status={current.kind} indicators="classic" /></span>
+          ? <span className="droplet-dot droplet-state" data-status={current.kind} aria-hidden="true"><StatusMark status={current.kind} indicators={settings.statusIndicators} /></span>
           : <span className="droplet-dot" aria-hidden="true" />}
       </button>
       <button type="button" className="droplet-close" aria-label={t("Dismiss")} title={t("Dismiss")} onClick={leave}>

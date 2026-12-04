@@ -3205,7 +3205,7 @@ button {
 }
 
 /* RUN is the one state that moves: a dot breathes before the word, the word holds still. It breathes
-   as the sidebar's RUN dot does (Sidebar.css sidebar-breathe: the same cadence and steps), down to
+   as the sidebar's RUN dot does (StatusMark.css sidebar-breathe: the same cadence and steps), down to
    the floor that keeps its darkest step at 3:1, so one state keeps one motion on every surface */
 .badge-working::before {
   content: "";
