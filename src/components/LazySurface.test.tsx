@@ -31,7 +31,7 @@ afterEach(async () => {
 
 describe("LazySurface", () => {
   test("a rejected lazy chunk offers Close and Reload locally without unmounting sibling panes, including on a second open", async () => {
-    const Broken = lazyComponent<() => null>(async () => {
+    const Broken = lazyComponent<object>(async () => {
       throw new TypeError("Failed to fetch dynamically imported module");
     });
     let paneUnmounts = 0;
@@ -88,6 +88,19 @@ describe("LazySurface", () => {
     await act(async () => { resolveLoad(() => null); });
     await waitUntil(() => page.container.querySelector("aside.file-panel") === null, "docked placeholder to clear");
     expect(page.container.querySelector("aside.file-panel")).toBeNull();
+  });
+
+  test("a lazy component whose preload settled draws in its parent's first commit, with no loading state", async () => {
+    const Loaded = lazyComponent(async () => () => createElement("p", { "data-loaded": "yes" }, "Settings"));
+    await Loaded.preload();
+    let seenAtFirstCommit: string | null | undefined;
+    function Parent() {
+      useEffect(() => { seenAtFirstCommit = page.container.querySelector("[data-loaded]")?.getAttribute("data-loaded"); }, []);
+      return createElement(LazySurface, { mode: "modal", onClose: () => {} }, createElement(Loaded));
+    }
+    await page.render(createElement(SettingsProvider, null, createElement(Parent)));
+    expect(seenAtFirstCommit).toBe("yes");
+    expect(page.container.querySelector('[role="status"]')).toBeNull();
   });
 
   test("LazyFilesHost clears an unconsumed Open-in-Files path when closed before its chunk mounts", async () => {

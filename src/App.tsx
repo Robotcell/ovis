@@ -175,14 +175,8 @@ import { useAddressBar } from "./lib/useAddressBar.ts";
 import { OvisMark } from "./components/OvisMark.tsx";
 import { catchTypeAhead } from "./lib/typeAhead.ts";
 import { goalStatusWord, sessionMenuLines, sizeWords, useSessionStats, workedWords } from "./lib/sessionStats.ts";
-import { lazyComponent } from "./lib/lazyChunk.ts";
 import { LazyFilesHost, LazySurface } from "./components/LazySurface.tsx";
-
-const SetupGuide = lazyComponent(() => import("./components/SetupGuide.tsx").then((m) => m.SetupGuide));
-const SettingsDialog = lazyComponent(() => import("./components/SettingsDialog.tsx").then((m) => m.SettingsDialog));
-const FilesDialog = lazyComponent(() => import("./components/FilesDialog.tsx").then((m) => m.FilesDialog));
-const FileViewer = lazyComponent(() => import("./components/FileViewer.tsx").then((m) => m.FileViewer));
-const RepoDiffViewer = lazyComponent(() => import("./components/RepoDiffViewer.tsx").then((m) => m.RepoDiffViewer));
+import { FileViewer, FilesDialog, RepoDiffViewer, SettingsDialog, SetupGuide } from "./components/lazySurfaces.ts";
 
 const APP_TITLE = "Ovis";
 const KEY_FOCUS_MS = 1000;

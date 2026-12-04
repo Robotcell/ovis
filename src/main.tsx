@@ -13,6 +13,7 @@ import "./styles.css";
 import { App } from "./App.tsx";
 import { AppCrash, CrashProbe } from "./components/AppCrash.tsx";
 import { LazySurface } from "./components/LazySurface.tsx";
+import { SettingsDialog } from "./components/lazySurfaces.ts";
 import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { SignInReturn } from "./components/SignInReturn.tsx";
 import { CALLBACK_PATH, takeReturn } from "./lib/account/ownWindow.ts";
@@ -67,5 +68,11 @@ function renderApp(): Root {
 // the hosted shell (app.ovis.sh) reaches its PC through the relay: it pairs or picks the PC first,
 // sets the transport, and only then mounts the app; the build a PC serves has no such meta and
 // mounts the app as before
-if (shellMode() === "relay") bootRelayShell(mount, renderApp);
-else renderApp();
+const start = (): void => {
+  if (shellMode() === "relay") bootRelayShell(mount, renderApp);
+  else renderApp();
+};
+// Settings opened by the address is drawn in the app's first commit, as before it had a chunk of its own: its history
+// entry comes before any the app's first effects push (a file preview's); a chunk that does not load is told by Settings
+if (signInReturn === null && reader === null && new URLSearchParams(pageSearch()).get("settings")) void SettingsDialog.preload().then(start, start);
+else start();
