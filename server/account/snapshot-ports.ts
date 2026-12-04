@@ -119,7 +119,6 @@ export function snapshotPorts(deps: SnapshotDeps): SnapshotPorts {
         throw new SnapshotWriteRefused(refused.code);
       }
       journal.recordSnapshotLifts(safetyLog);
-      devices.handedLifts.decide(stage.snapshot.lifts);
       // Take away access using the now-reconciled order before the mailbox or account list can grant new access.
       devices.applyWaitingBlocks();
       return lifts.length;

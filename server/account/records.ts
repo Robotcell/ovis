@@ -8,9 +8,8 @@ import { AdmissionRefusedError, ReplacementNeedsAppError, type DeviceStore, type
 import type { PairedDevice } from "../../shared/protocol.ts";
 import type { Vouch } from "./mailbox.ts";
 
-import type { SafetyLog } from "./safety-log.ts";
 
-export type RecordRefusal = "record_invalid" | "signature_invalid" | "account_mismatch" | "signer_not_member" | "tombstoned" | "link_not_owner" | "account_unavailable" | "enrolling" | "removal_pending" | "closed" | "read_pending" | "older_device";
+export type RecordRefusal = "record_invalid" | "signature_invalid" | "account_mismatch" | "signer_not_member" | "tombstoned" | "link_not_owner" | "account_unavailable" | "enrolling" | "removal_pending" | "closed" | "older_device";
 
 /** What holds an `add` back on this PC (mailbox.ts `gates`, docs/account.md "Enrolling a PC"). */
 export interface AddGates {
@@ -101,17 +100,13 @@ function deferAdd(record: AccountRecord, keep?: (record: AccountRecord) => boole
   return { id: record.id, outcome: "refused", code: keep?.(record) === false ? "account_unavailable" : "removal_pending" };
 }
 
-export async function applyAccountRecords(store: DeviceStore, values: readonly unknown[], serverId: string | null, now = Date.now(), gates?: AddGates & { safetyLog?: SafetyLog | null; requestRead?(): void }, wait?: (record: unknown) => boolean): Promise<RecordOutcome[]> {
+export async function applyAccountRecords(store: DeviceStore, values: readonly unknown[], serverId: string | null, now = Date.now(), gates?: AddGates, wait?: (record: unknown) => boolean): Promise<RecordOutcome[]> {
   if (values.length > ACCOUNT_RECORDS_MAX) throw new RangeError(`At most ${ACCOUNT_RECORDS_MAX} records at once`);
   const outcomes: RecordOutcome[] = [];
   const undecided = new Set<string>();
   const batchGates = withUndecided(gates, undecided);
   for (const value of values) {
     // a denial while this record is verified means its add no longer stands on what was checked (P14)
-    if (gates?.safetyLog && typeof value === "object" && value !== null && "kind" in value && value.kind === "lift") {
-      outcomes.push(await store.handedLifts.receive(value, store, gates.safetyLog));
-      continue;
-    }
     const noted = store.gen();
     const record = await read(value);
     if (!("refused" in record) && record.kind === "add" && (gates?.deferAdd || store.gen() !== noted)) {
@@ -120,7 +115,6 @@ export async function applyAccountRecords(store: DeviceStore, values: readonly u
     }
     outcomes.push("refused" in record ? { id: record.id, outcome: "refused", code: record.refused } : waited(apply(store, record, serverId, now, batchGates), record, value, wait, undecided));
   }
-  if (outcomes.some((result) => result.outcome === "refused" && result.code === "read_pending")) gates?.requestRead?.();
   return outcomes;
 }
 

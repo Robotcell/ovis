@@ -323,7 +323,7 @@ export function createServer(
   const askedOpensAll = provided.accountOpensAll ?? accountOpensAll();
   const candidate = options.siblingStateDir;
   // Obsolete PC state is ignored even if cleanup fails. Never follow paths named by a plan.
-  for (const name of ["account-approval.json", "restamp.json", "restamp-rollback.json", "restamp-participant.json", "restamp-folder-id.json", "restamp-done.json", "restamp-refused.json"]) {
+  for (const name of ["account-approval.json", "account-handed-lifts.json", "restamp.json", "restamp-rollback.json", "restamp-participant.json", "restamp-folder-id.json", "restamp-done.json", "restamp-refused.json"]) {
     try { rmSync(join(stateDir, name), { force: true }); } catch { /* an undeletable plan is still ignored */ }
   }
   const ownSibling = typeof provided.siblingStateDir === "string" && sameIdentity(provided.siblingStateDir) ? provided.siblingStateDir : null;
