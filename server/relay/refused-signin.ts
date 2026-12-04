@@ -16,8 +16,6 @@ export async function pullForRefusedSignIn(
   const joined = devices.opensAll() ? await devices.matchAccountRelay(deviceId, nonce, signature, options.serverId) : null;
   if ((devices.opensAll() && !mux.active) || (joined !== null && "match" in joined)) return mux.active;
   mux.extendSetup(SIGN_IN_WAIT_MS + 10_000);
-  // an id with no row here: when it first asked is noted before the read it starts, which then counts for it (unreadKey)
-  if (joined === null) accountMailbox.askedFirst(deviceId);
-  await accountMailbox.pullForRefusedSignIn(SIGN_IN_WAIT_MS, Date.now(), joined?.readmission);
+  await accountMailbox.pullForRefusedSignIn(SIGN_IN_WAIT_MS);
   return mux.active;
 }

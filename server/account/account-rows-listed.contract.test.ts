@@ -9,7 +9,6 @@ import { relayConnection, relayFixture } from "../relay/test-helpers.ts";
 import { JOIN_HOLD_MS } from "./join-hold.ts";
 import { ACCOUNT, createListedPc } from "./listed-pc.test-helpers.ts";
 import { ask, phone } from "./pairing.test-helpers.ts";
-import { EXPIRY_DAYS } from "./row-expiry.ts";
 
 const closes: (() => void)[] = [];
 afterEach(() => { for (const close of closes.splice(0)) close(); });
@@ -70,17 +69,11 @@ test("the PC's own window sees how an account-joined row's session reaches it, b
   expect(rows.find(row => row.id === pc.member.id)?.connection).toBeUndefined();
 });
 
-test("an expired account-joined row is not listed, by the clock or by its state", async () => {
+test("device list still shows a snapshot-admitted key after 61 days without use", async () => {
   const { fixture, device } = await listedPc();
-  expect((await ownList(fixture.app.port)).some(row => row.id === device.id)).toBe(true);
-  const now = Date.now();
-  const clock = spyOn(Date, "now").mockReturnValue(now + (EXPIRY_DAYS + 1) * 86_400_000);
-  try {
-    expect((await ownList(fixture.app.port)).some(row => row.id === device.id)).toBe(false);
-    fixture.app.context.services.accountRows?.store()?.expire();
-  } finally { clock.mockRestore(); }
-  expect(fixture.app.context.services.accountRows?.row(device.id)?.state).toBe("expired");
-  expect((await ownList(fixture.app.port)).some(row => row.id === device.id)).toBe(false);
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 86_400_000);
+  try { expect((await ownList(fixture.app.port)).some(row => row.id === device.id)).toBe(true); }
+  finally { clock.mockRestore(); }
 });
 
 test("an account-joined row that cannot sign in here (lock) is not listed as a usable device", async () => {

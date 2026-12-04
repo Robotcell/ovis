@@ -19,7 +19,6 @@ import { bounded, relayConnection, TestClock } from "../relay/test-helpers.ts";
 import { ACCOUNT_OPENS_ALL_FEATURE, FrameType, PAIR_INTENT_ACCOUNT, PAIR_SAS_FEATURE } from "../../shared/relay-mux.ts";
 import { STALE_READ_MS } from "./account-devices.ts";
 import { privateStateFs } from "../private-state.ts";
-import { JOIN_HOLD_MS } from "./join-hold.ts";
 import { pressOnce } from "./one-press.ts";
 
 const pcs: Pc[] = [];
@@ -62,8 +61,8 @@ async function firstPcWithPhone(f: Pc, twoStep: boolean | null = null) {
   const identity = f.app.context.services.relay.currentIdentity()!;
   const serverId = identity.server_id;
   const id = accountDeviceId(serverId, key.spki);
-  const future = Date.now() + JOIN_HOLD_MS + 1;
-  const time = spyOn(Date, "now").mockImplementation(() => future);
+  const now = Date.now();
+  const time = spyOn(Date, "now").mockReturnValue(now);
   f.closes.push(() => time.mockRestore());
   const device = { id, keys: key.keys, publicKey: key.spki };
   expect(f.devices.sessionRow(id)?.role).toBe("drive");
@@ -379,9 +378,6 @@ test.each([
   expect(await pressOnce(now.app.context.services, "acct_1")).toEqual({ account: "acct_1" });
   expect(bindingOf(now.stateDir)).toMatchObject({ account: "acct_1", service: true, listing_id: expect.stringMatching(/^[0-9a-f]{32}$/) });
   expect(bindingOf(now.stateDir).listing_id).not.toBe(now.listing);
-  expect(await accountOpen(now, serverId, device)).toBe("held");
-  const held = Date.now();
-  spyOn(Date, "now").mockImplementation(() => held + JOIN_HOLD_MS + 1);
   expect(await accountOpen(now, serverId, device)).toBe("admitted");
 });
 
@@ -660,7 +656,7 @@ test("listing confirmation: after a restart with the account service down, a dev
   const now = await restartedFrom(f, { fetch: async () => new Response(null, { status: 503 }) });
   // auth_failed would make that app forget its pairing; the row only waits for a read that cannot come
   expect(await signIn(now, serverId, device, [])).toBe("internal_error");
-  expect(await signIn(now, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE])).toBe("held");
+  expect(await signIn(now, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE])).toBe("internal_error");
   expect(await signIn(now, serverId, device)).toBe("account_unreachable");
   expect(bindingOf(now.stateDir)).toMatchObject({ bind_id: now.bindId, listing_id: now.listing });
 });
@@ -949,11 +945,11 @@ test("listing confirmation: after a restart whose reads fail while the listing i
   const f = await pc();
   const { device, serverId } = await firstPcWithPhone(f);
   const now = await restartedFrom(f, { fetch: async req => pathOf(req) === "/v1/pc/snapshot" ? new Response(null, { status: 503 }) : f.account.fetch(req) });
-  expect(await signIn(now, serverId, device, [])).toBe("internal_error");
-  expect(await signIn(now, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE])).toBe("held");
+  expect(await signIn(now, serverId, device, [])).toBe("admitted");
+  expect(await signIn(now, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE])).toBe("admitted");
 });
 
-test("listing confirmation: a sign-in whose row starts to wait for a read while its listing is asked about is held, not refused", async () => {
+test("listing confirmation: an older device snapshot does not invalidate a confirmed PC listing", async () => {
   let atAsk: (() => void) | null = null;
   const f = await pc({ accountFetch: async (req, svc) => {
     if (atAsk !== null && pathOf(req) === "/v1/pc/complete") { const run = atAsk; atAsk = null; run(); }
@@ -963,9 +959,8 @@ test("listing confirmation: a sign-in whose row starts to wait for a read while 
   clock.advance(STALE_READ_MS - 1_000);
   // the hour since the last whole read ends while the service is asked
   atAsk = () => clock.advance(1_000);
-  expect(await signIn(f, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE, ACCOUNT_LISTING_ERRORS])).toBe("held");
+  expect(await signIn(f, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE, ACCOUNT_LISTING_ERRORS])).toBe("admitted");
   expect(atAsk).toBeNull();
-  // the refused sign-in started the read the row waited for
   expect(await signIn(f, serverId, device, [ACCOUNT_OPENS_ALL_FEATURE, ACCOUNT_LISTING_ERRORS])).toBe("admitted");
 });
 
@@ -1099,7 +1094,7 @@ async function admitlessListing(f: Pc, serverId: string): Promise<void> {
 test("a PC a device's link just brought into the account stays in it while reads find no listing yet, then names its listing", async () => {
   const { f, again, list } = await pcJustLinked();
   // the app signs in again before it has listed the PC: the read that sign-in starts, and the PC's own poll, find no listing
-  expect(await again()).toBe("held");
+  expect(await again()).toBe("internal_error");
   await f.app.context.services.accountMailbox.pull();
   expect(f.devices.account()).toBe("acct_1");
   expect(f.devices.addAtPcRequired()).toBe(false);

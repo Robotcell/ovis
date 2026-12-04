@@ -17,7 +17,6 @@ import type { DeviceStore } from "../devices.ts";
 import type { RelayIdentity } from "../relay/identity.ts";
 import type { AccountHolds } from "./holds.ts";
 import { UNPINNED_CLEAR } from "./pc-binding.ts";
-import type { Readmission } from "./readmission.ts";
 import type { UsedReport } from "../../shared/account-snapshot.ts";
 import { readSnapshot, type PageAnswer, type ReadOutcome, type SnapshotPorts } from "./snapshot-read.ts";
 import { applyAccountRecords, stageMailboxAdds, type AddGates, type RecordOutcome } from "./records.ts";
@@ -59,11 +58,6 @@ export const SIGN_IN_PULL_MS = 60_000;
 /** The same after such a pull could not read the mailbox (the service was down, or did not answer): it found nothing out. */
 export const SIGN_IN_PULL_RETRY_MS = ASKED_PULL_MS;
 export const SIGN_IN_WAIT_MS = 5_000;
-/** How long an id with no row here is remembered as first asking to sign in (AccountMailbox.unreadKey), and how many. */
-const UNREAD_KEY_MS = 10 * 60_000;
-const UNREAD_KEYS = 512;
-/** How long from its first ask such an id is told to wait for a read at most: past it, it is refused as before. */
-const UNREAD_WAIT_MS = 3 * 60_000;
 /** The least time between two reads of an account's admissions for links (vouch): a 429 may name a longer one. */
 export const VOUCH_READ_GAP_MS = ASKED_PULL_MS;
 /** How long one such read has for its two calls together. */
@@ -220,7 +214,7 @@ export interface AccountMailboxOptions {
    * The account's whole snapshot read (Step 2, S2-24), run after each pull: the account it reads and the ports that
    * apply it, or null for none now. The server gives it only while OVIS_ACCOUNT_OPENS_ALL is on.
    */
-  readonly snapshot?: { account(): string | null; ports(readmission?: Readmission): SnapshotPorts | null; used?(): UsedReport };
+  readonly snapshot?: { account(): string | null; ports(): SnapshotPorts | null; used?(): UsedReport };
 }
 
 export class AccountMailbox {
@@ -327,67 +321,25 @@ export class AccountMailbox {
 
   private waiting(): unknown[] { return [...this.draining, ...this.pending]; }
 
-  pull(readmission?: Readmission): Promise<number> {
+  pull(): Promise<number> {
     this.pulling ??= this.exclusively(async () => {
-      const began = Date.now();
       const applied = await this.drain();
       // the listing this pull's own mailbox named: a read rests on no other
-      const read = await this.readSnapshotNow(readmission, this.drainedListing);
+      const read = await this.readSnapshotNow(this.drainedListing);
       const adds = applied + read.adds;
-      // a pull that ended with no error and read the account's rows whole: what the account let in by then has its row
-      // here. A snapshot that did not commit (a page that failed, a stale answer) is no such read, unless the service
-      // reads no rows by its own word (step2_off); nothing to read counts as read. A read only refuses: it lets no key in
-      if (this.error === null && read.whole) this.readBegan = began;
       await this.sendCompletion();
       return adds;
     }).finally(() => { this.pulling = undefined; });
     return this.pulling;
   }
 
-  /** When the last pull that read the mailbox and the account's rows without an error began (Date.now()); null before one. */
-  private readBegan: number | null = null;
   /** The account the last snapshot read was told no longer exists (`account_gone`), until a read of it commits. */
   private goneAccount: string | null = null;
   /** Whether this PC's account no longer exists, as the service said on the last read of it: /api/account/status says so. */
   accountGone(): boolean { return this.goneAccount !== null && this.goneAccount === this.options.devices.account(); }
-  /** When each id this PC holds no row for first asked to sign in here (unreadKey): at most UNREAD_KEYS, in the order they asked. */
-  private readonly firstAsked = new Map<string, number>();
-
-  /**
-   * An id this PC holds no row for asks to sign in now (relay/refused-signin.ts, before the read that ask starts): when
-   * it first asked, now unless it asked within UNREAD_KEY_MS. Only ids the memory let go of make room: with UNREAD_KEYS
-   * ids remembered, a new one is not (null), so a flood of new ids never pushes a key's first ask out.
-   */
-  askedFirst(deviceId: string, now = Date.now()): number | null {
-    const live = (at: number): boolean => now - at >= 0 && now - at <= UNREAD_KEY_MS;
-    const first = this.firstAsked.get(deviceId);
-    if (first !== undefined && live(first)) return first;
-    this.firstAsked.delete(deviceId);
-    for (const [id, at] of this.firstAsked) {
-      if (live(at)) break;
-      this.firstAsked.delete(id);
-    }
-    if (this.firstAsked.size >= UNREAD_KEYS) return null;
-    this.firstAsked.set(deviceId, now);
-    return now;
-  }
-
-  /**
-   * A sign-in by an id this PC holds no row for: whether it is to wait for a read, as a key the account may have let in
-   * that this PC has not read yet (relay/session.ts answers it catching_up). Only while a read can come (the service is
-   * on and this PC's waiting records read: as readComing reasons), for UNREAD_WAIT_MS from the id's first ask at most,
-   * and while no pull that began after that ask ended with no error. Otherwise it is refused as any unknown key.
-   */
-  unreadKey(deviceId: string, now = Date.now()): boolean {
-    if (this.options.service instanceof Error || this.pendingError !== null) return false;
-    const first = this.askedFirst(deviceId, now);
-    if (first === null || now - first > UNREAD_WAIT_MS) return false;
-    return this.readBegan === null || this.readBegan < first;
-  }
-
   /** One whole snapshot read now, in turn with pulls; null when the server gave no snapshot ports or there is nothing to read for. */
   readSnapshot(): Promise<ReadOutcome | null> {
-    return this.exclusively(async () => (await this.readSnapshotNow(undefined, await this.askListingNamed())).outcome);
+    return this.exclusively(async () => (await this.readSnapshotNow(await this.askListingNamed())).outcome);
   }
 
   /**
@@ -543,13 +495,13 @@ export class AccountMailbox {
   /** `answer`: what this read's own mailbox call named as the PC's listing (a pull's drain, or askListingNamed). */
   /** `whole`: the account's rows were read whole, or there were none to read, or the service reads none (step2_off): what unreadKey may rest on. */
   /** `switching`: the read right before a move's switch, where a source that no longer exists has nothing left to apply. */
-  private async readSnapshotNow(readmission?: Readmission, answer?: NamedListing, switching = false): Promise<{ outcome: ReadOutcome | null; adds: number; whole: boolean }> {
+  private async readSnapshotNow(answer?: NamedListing, switching = false): Promise<{ outcome: ReadOutcome | null; adds: number; whole: boolean }> {
     const empty = { outcome: null, adds: 0, whole: true };
     if (this.options.devices.accountRowsMoving()) return { ...empty, whole: false };
     const snapshot = this.options.snapshot;
     if (!snapshot || this.stopped) return empty;
     const account = snapshot.account();
-    const ports = snapshot.ports(readmission);
+    const ports = snapshot.ports();
     if (account === null || ports === null) return empty;
     let adds = 0;
     const used = snapshot.used?.();
@@ -660,12 +612,9 @@ export class AccountMailbox {
       this.drainedAt = null;
       await this.drain();
       if (this.drainedAt === null || this.error !== null) return undefined;
-      const read = await this.readSnapshotNow(undefined, this.drainedListing, true);
+      const read = await this.readSnapshotNow(this.drainedListing, true);
       if (!read.whole || this.error !== null || this.stopped) return undefined;
-      try { return work(); }
-      finally {
-        if (this.options.devices.standingAccountBinding()?.bind_id !== binding) this.readBegan = null;
-      }
+      return work();
     });
   }
 
@@ -904,13 +853,13 @@ export class AccountMailbox {
    * nothing out, so after it the next may start 10 seconds after it began. What the pull finds is
    * checked and applied like any other record; the caller checks the sign-in again. Never throws.
    */
-  async pullForRefusedSignIn(waitMs = SIGN_IN_WAIT_MS, now = Date.now(), readmission?: Readmission): Promise<void> {
+  async pullForRefusedSignIn(waitMs = SIGN_IN_WAIT_MS, now = Date.now()): Promise<void> {
     if (this.options.devices.account() === null) return;
     let pull = this.pulling;
     if (!pull) {
       if (now < this.nextSignInPull) return;
       this.nextSignInPull = now + SIGN_IN_PULL_MS;
-      pull = this.pull(readmission);
+      pull = this.pull();
       void pull.then(() => {
         if (this.error !== null) this.nextSignInPull = Math.min(this.nextSignInPull, now + SIGN_IN_PULL_RETRY_MS);
       }, () => undefined);

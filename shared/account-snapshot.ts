@@ -222,8 +222,8 @@ export interface AccountJoinedRow {
  * `account` and `snapshot` both null and no devices.
  */
 export type AccountDevicesFile =
-  | { readonly v: 1; readonly account: string; readonly server_id: string; readonly snapshot: string; readonly version: number; readonly devices: readonly AccountJoinedRow[] }
-  | { readonly v: 1; readonly account: null; readonly server_id: string; readonly snapshot: null; readonly version: number; readonly devices: readonly [] };
+  | { readonly v: 1 | 2; readonly account: string; readonly server_id: string; readonly snapshot: string; readonly version: number; readonly devices: readonly AccountJoinedRow[] }
+  | { readonly v: 1 | 2; readonly account: null; readonly server_id: string; readonly snapshot: null; readonly version: number; readonly devices: readonly [] };
 
 /** Device table P22: an origin as stored; throws AccountSnapshotError for one that does not parse, and the caller decides what that row may do. */
 export function parseAdmissionOrigin(value: unknown): AdmissionOrigin {
@@ -245,13 +245,16 @@ const ROW_FIELDS = ["id", "key", "no", "label", "origin", "confirmed_at", "last_
 /** Device table S21, T44: the file as read from disk, every row checked; throws AccountSnapshotError. */
 export function parseAccountDevicesFile(value: unknown): AccountDevicesFile {
   const file = object(value, ["v", "account", "server_id", "snapshot", "version", "devices"], "account-devices.json");
-  check(file.v === ACCOUNT_SNAPSHOT_V, "Unknown file version");
+  check(file.v === 1 || file.v === 2, "Unknown file version");
   check(typeof file.server_id === "string" && SERVER_ID.test(file.server_id) && isOrder(file.version), "Invalid PC or version");
   const cleared = file.account === null && file.snapshot === null && Array.isArray(file.devices) && file.devices.length === 0;
   check(cleared || (typeof file.account === "string" && ACCOUNT.test(file.account) && typeof file.snapshot === "string" && SNAPSHOT_ID.test(file.snapshot)), "Invalid account or snapshot");
   const ids = new Set<unknown>();
-  list(file.devices, "devices", ACCOUNT_ROWS_MAX, (entry) => {
-    const row = object(entry, typeof entry === "object" && entry !== null && "approval" in entry ? [...ROW_FIELDS, "approval"] : ROW_FIELDS, "A row");
+  const devices = list(file.devices, "devices", ACCOUNT_ROWS_MAX, (entry) => {
+    const compact = file.v === 2;
+    const row: Record<string, unknown> = compact
+      ? { ...object(entry, ["id", "key", "no", "label", "origin", "confirmed_at", "last_signin_day"], "A row"), state: "live", hold_until: null }
+      : object(entry, typeof entry === "object" && entry !== null && "approval" in entry ? [...ROW_FIELDS, "approval"] : ROW_FIELDS, "A row");
     check(!("approval" in row) || (row.state === "hold" && typeof row.approval === "string" && SNAPSHOT_ID.test(row.approval)), "Invalid approval request");
     check(isAccountKeyEncoding(row.key) && isOrder(row.no) && isLabel(row.label) && isIso(row.confirmed_at), "Invalid row");
     // S21: the id is the key's accountDeviceId on this PC, and the list admitted it
@@ -261,8 +264,9 @@ export function parseAccountDevicesFile(value: unknown): AccountDevicesFile {
     check(origin.from === "remote" && origin.how === "list", "An account-joined row came in from the list");
     check(row.last_signin_day === null || isDay(row.last_signin_day), "Invalid last_signin_day");
     check(row.state === "hold" ? row.hold_until === null || isIso(row.hold_until) : (row.state === "live" || row.state === "expired") && row.hold_until === null, "Invalid state");
+    return row;
   });
-  return file as unknown as AccountDevicesFile;
+  return { ...file, devices } as unknown as AccountDevicesFile;
 }
 
 /**

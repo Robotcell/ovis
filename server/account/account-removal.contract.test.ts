@@ -5,8 +5,7 @@ import { accountDeviceId, exportAccountKey, newRecordId, signAccountRecord } fro
 import { parseAccountDevicesFile, type AccountDevicesFile } from "../../shared/account-snapshot.ts";
 import { writePrivateState } from "../private-state.ts";
 import { rotateRelayIdentity } from "../relay/identity.ts";
-import { bounded, relayAccountFixture, relayConnection, relayFixture, caughtUp } from "../relay/test-helpers.ts";
-import { recoveryActs } from "./recovery-acts.ts";
+import { bounded, caughtUp, relayAccountFixture, relayConnection, relayFixture } from "../relay/test-helpers.ts";
 import { ACCOUNT_DEVICES_FILE } from "./account-devices.ts";
 import { applyAccountRecords } from "./records.ts";
 
@@ -36,12 +35,8 @@ async function expectRemoval(remove: Removal) {
     // the PC starts with this file, as it would after a restart: its rows are read at start, never behind its back
     fixture.app.stop();
     fixture = relayFixture(false, { ...options, stateDir });
-    // past the wait after a start (S2-27): the PC's user released this row by name (T70), as no read comes offline
+    // The paired signer is established; the cached listed target needs no recovery release.
     caughtUp(fixture);
-    const releases = fixture.app.context.services.recoveryReleases;
-    if (!releases) throw new Error("Expected PC-local releases");
-    const recover = recoveryActs({ releases, logReadable: () => true, user: "owner" });
-    expect(await recover({ act: "release", rows: [id] })).toEqual({ released: [id] });
     const link = await relayConnection(fixture, { serverId });
     expect(await link.auth({ id, publicKey, keys })).toMatchObject({ device_id: id });
     const disksAtClose: string[][] = [];

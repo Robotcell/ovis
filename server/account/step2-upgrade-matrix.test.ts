@@ -226,8 +226,8 @@ test.skipIf(!available).each(cells)("boot=%s folders=%s clock=%s history=%s", as
     }, devices.accountError ?? undefined).toEqual({
       credentials: Object.fromEntries(Object.keys(cookies).map(label => [label, 200])),
       relayStatus: 200, unknownCookie: 401, reconciliation: shouldAdmit,
-      newcomerBeforeExpiry: shouldAdmit ? "hold" : null, hadHoldDeadline: shouldAdmit,
-      joinedBeforeExpiry: null, joinedAfterExpiry: shouldAdmit ? newcomer.spki : null,
+      newcomerBeforeExpiry: shouldAdmit ? "live" : null, hadHoldDeadline: false,
+      joinedBeforeExpiry: shouldAdmit ? newcomer.spki : null, joinedAfterExpiry: shouldAdmit ? newcomer.spki : null,
       newcomerAfterExpiry: shouldAdmit ? "live" : null,
       revokedSession: null, tombstone: true,
     });
@@ -368,7 +368,7 @@ test.skipIf(!available).each(["several-boots", "fresh-then-stale", "configured-o
       available = false;
       expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: false });
       clock.advance(STALE_READ_MS);
-      expect(devices.sessionRow(newcomerId)).toBeNull();
+      expect(devices.sessionRow(newcomerId)?.key).toBe(newcomer.spki);
       expect(await credentialStatus(app.port, cookie)).toBe(200);
       available = true;
       expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });

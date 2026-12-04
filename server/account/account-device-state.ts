@@ -2,8 +2,6 @@ import { readFileSync } from "node:fs";
 import { AccountSnapshotError, parseAccountDevicesFile, type AccountJoinedRow, type AccountSnapshot, type AdmissionOrigin, type SnapshotDevice } from "../../shared/account-snapshot.ts";
 import type { RemovalEvidence } from "./removal-evidence.ts";
 import type { RowDrop } from "./row-drop-evidence.ts";
-import type { Sayer } from "./join-hold.ts";
-import type { Readmission } from "./readmission.ts";
 import { isJsonObject } from "../http.ts";
 
 export type DropReason = "list" | "revoke_all" | "identity_reset" | "remove" | "block" | "revoke" | "expired" | "catching_up" | "promoted";
@@ -29,12 +27,8 @@ export interface AccountRowSource {
   access(id: string): AccessAnswer;
   pruneDenied(evidence: RemovalEvidence, legacyRevoke?: "revoke_all"): void;
   removeRows(ids: readonly string[], reason: Exclude<DropReason, "list">, close?: (id: string) => void): void;
-  /** An eligible "It's me" answers the notice, ending the hold if one remains. */
-  itsMe(id: string, sayer: Sayer): boolean;
   /** Authenticated use of the row on this PC (P9): a proved sign-in, or a request of its session. */
   seen(id: string): void;
-  /** Called only after relay proof: scopes readmission to the refused sign-in's read. */
-  readmission(id: string): Readmission | undefined;
 }
 
 export type AccountRow = AccountJoinedRow;
@@ -111,7 +105,7 @@ export function parseAccountDevicesForIdentity(value: unknown, serverId: string)
   return { file: parseAccountDevicesFile(value), foreign };
 }
 
-export function loadAccountDevices(path: string, serverId: string): { file: DevicesFile; error: string | null; foreign?: true } {
+export function loadAccountDevices(path: string, serverId: string): { file: DevicesFile; error: string | null; foreign?: true; legacy?: true } {
   let value: unknown;
   try { value = JSON.parse(readFileSync(path, "utf8")); } catch (error) {
     if (!(error instanceof Error)) throw error;
@@ -122,7 +116,7 @@ export function loadAccountDevices(path: string, serverId: string): { file: Devi
     const { file, foreign } = parseAccountDevicesForIdentity(value, serverId);
     // rows admitted under another relay identity name another PC: none of them is a row here
     return { file: { account: file.account, snapshot: file.snapshot, version: file.version, devices: [...file.devices] }, error: null,
-      ...(foreign ? { foreign: true } : {}) };
+      ...(foreign ? { foreign: true } : {}), ...(file.v === 1 ? { legacy: true } : {}) };
   } catch (error) {
     if (!(error instanceof AccountSnapshotError)) throw error;
     return { file: CLEARED, error: `${path} is not an account devices file (${error.message}): account-joined devices are refused until it is fixed.` };

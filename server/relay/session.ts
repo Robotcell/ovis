@@ -301,8 +301,8 @@ export class RelaySession {
 
   receive(data: string | ArrayBuffer): void {
     if (typeof data === "string") { this.close("protocol_error"); return; }
-    if (this.state === "ready") this.options.services.checkAccountFreshness();
     const bytes = new Uint8Array(data);
+    if (this.state === "ready") this.options.services.checkAccountFreshness();
     this.mux.receive(bytes);
     for (const socket of this.sockets.values()) socket?.drain();
     if (this.mux.active) this.touch(bytes);
@@ -441,19 +441,22 @@ export class RelaySession {
         // no auth_failed: the code held and was not spent, and the relay closes this client for the pass
         if (this.refused) return;
         if (frame.type === FrameType.AUTH && device && devices.catchingUp(device.id)) {
-          // Step 2 (S2-27): a row not paired at this PC waits for the first whole read after a start (T41)
-          if (!await this.readComing(device.id) || !this.mux.active) return;
-          this.refuseWaiting();
+          const binding = devices.serviceBinding();
+          if (binding !== null && devices.accountOnly(device.id)) {
+            const verdict = await this.listingVerdict(binding);
+            if (!this.mux.active) return;
+            if (verdict !== "confirmed") { this.refuseListing(verdict); return; }
+          }
+          this.close("internal_error");
           return;
         }
         if (frame.type === FrameType.AUTH && device === null && devices.opensAll()) {
           // Step 2 (S2-25): an account-joined row signs in with its registered key; its refusal is told only after the proof
           const joined = await devices.matchAccountRelay(frame.payload.device_id, this.nonce, frame.payload.signature, this.options.serverId);
           if (joined !== null && "refused" in joined) {
-            if (joined.refused.refused === "catching_up" && !await this.readComing(frame.payload.device_id)) return;
             if (!this.mux.active) return;
-            const refusal = accountSignInRefusal(joined.refused, joined.holdUntil, this.accountCodes);
-            this.mux.fail(refusal.code, refusal.message, undefined, refusal.hold);
+            const refusal = accountSignInRefusal(joined.refused, this.accountCodes);
+            this.mux.fail(refusal.code, refusal.message);
             return;
           }
           if (joined !== null) { await this.enterProved(joined.match); return; }
@@ -467,17 +470,6 @@ export class RelaySession {
         if (!device && this.authReceipts && frame.type === FrameType.AUTH) {
           const receipts = await devices.refusedRelayReceipts(frame.payload.device_id, { nonce: this.nonce, signature: frame.payload.signature, serverId: this.options.serverId });
           if (!this.mux.active) return;
-          // A sign-in this PC refuses with no receipt, on a PC that does not fail closed, while no read
-          // of the account that began after its id first asked here has finished (the read its sign-in started was slow,
-          // failed, or could not start yet): it may be a device the account let in that this PC has not read. A client that
-          // knows the account codes is told to wait, and asks again; it gets in only by the row a read brings. An id with a
-          // row and a proof that does not hold is answered the same, so the answer tells nobody which ids have a row here
-          if (receipts.length === 0 && !devices.failsClosed && devices.accountError === null
-            && this.options.services.accountMailbox.unreadKey(frame.payload.device_id)) {
-            const refusal = accountSignInRefusal({ refused: "catching_up" }, null, true);
-            this.mux.fail(refusal.code, refusal.message, undefined, refusal.hold);
-            return;
-          }
           this.close("auth_failed", receipts.slice(-AUTH_RECEIPTS_MAX));
           return;
         }
@@ -737,33 +729,10 @@ export class RelaySession {
       const key = devices.sessionRow(device.id)?.key;
       const verdict = key ? await this.listingVerdict(binding) : "refused";
       if (!this.mux.active) return;
-      // the hour since the last whole read may have ended while the service was asked: the row waits, its key stands
-      if (verdict === "confirmed" && devices.serviceBinding() === binding && devices.waitsForRead(device.id)) { this.refuseWaiting(); return; }
       if (verdict !== "confirmed" || devices.serviceBinding() !== binding || devices.sessionRow(device.id)?.key !== key) { this.refuseListing(verdict); return; }
       this.listedFor = binding;
     }
     this.enter(device);
-  }
-
-  /** A proved row that only waits for this PC's next whole read. */
-  private refuseWaiting(): void {
-    const refusal = accountSignInRefusal({ refused: "catching_up" }, null, this.accountCodes);
-    this.mux.fail(refusal.code, refusal.message, undefined, refusal.hold);
-  }
-
-  /**
-   * Before an account device is told to wait for this PC's first read: with the account service not answering, or the
-   * PC out of its account, that read is not coming, and the device hears which.
-   */
-  private async readComing(id: string): Promise<boolean> {
-    const { devices } = this.options.services;
-    const binding = devices.serviceBinding();
-    // a device that knows the hold but not the two codes keeps its wait; one that knows neither would read the refusal as its removal
-    if ((!this.listingErrors && this.accountCodes) || binding === null || !devices.accountOnly(id)) return true;
-    const verdict = await this.listingVerdict(binding);
-    if (verdict === "confirmed") return true;
-    if (this.mux.active) this.refuseListing(verdict);
-    return false;
   }
 
   /** An account service that does not answer in time is an outage to this sign-in; its answer, when it comes, serves the next. */
@@ -800,7 +769,7 @@ export class RelaySession {
     const row = devices.sessionRow(device.id);
     if (!row || !this.mux.active) {
       // a row that began to wait for a read meanwhile (the hour ended, or it was made after it) keeps its key
-      if (!row && this.mux.active && devices.opensAll() && devices.waitsForRead(device.id)) { this.unwatch(); this.refuseWaiting(); return; }
+      if (!row && this.mux.active && devices.opensAll() && devices.waitsForRead(device.id)) { this.close(this.listingErrors ? "account_unreachable" : "internal_error"); return; }
       // a row that stopped standing while its proof was checked (an account row that expired) ends the session; with
       // the flag off nothing changes
       if (!row && this.mux.active && devices.opensAll()) { this.close("auth_failed"); return; }

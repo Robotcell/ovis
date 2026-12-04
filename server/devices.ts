@@ -2245,7 +2245,8 @@ export class DeviceStore {
   }
 
   private accountRowStale(row: AccountRow, account = this.account()): boolean {
-    const stored = { ...this.joinedAsStored(row), account: account ?? undefined };
+    if (account === null || (this.joinedRows?.account && this.joinedRows.account() !== account)) return true;
+    const stored = { ...this.joinedAsStored(row), account };
     const state = this.safety?.inForce;
     return this.accountError !== null || state?.locked === true || this.failedRows.has(row.id) || this.failedDenies.has(row.key)
       || this.isTombstoned(row.key) || this.coveredByEvidence(stored)
@@ -2281,7 +2282,7 @@ export class DeviceStore {
    * A relay AUTH for an account-joined row: null when no such row stands here or the signature is not its key's, so a
    * caller without the key learns nothing; else the row's own verdict, read after the proof (T66).
    */
-  async matchAccountRelay(deviceId: string, nonce: Uint8Array, signature: string, serverId: string): Promise<{ match: DeviceMatch } | { refused: Exclude<AccessAnswer, { ok: true }>; holdUntil: string | null; readmission?: ReturnType<AccountRowSource["readmission"]> } | null> {
+  async matchAccountRelay(deviceId: string, nonce: Uint8Array, signature: string, serverId: string): Promise<{ match: DeviceMatch } | { refused: Exclude<AccessAnswer, { ok: true }>; holdUntil: string | null } | null> {
     this.pc?.refresh();
     if (this.joinedRows === null || this.accountError !== null || nonce.byteLength !== 32 || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return null;
     const member = this.devices.find((d) => d.id === deviceId);
@@ -2302,7 +2303,7 @@ export class DeviceStore {
       this.joinedRows.seen(deviceId);
       return { match: { id: current.id, label: current.label, role: "drive" } };
     }
-    return { refused: answer, holdUntil: this.joinedRows.row(deviceId)?.hold_until ?? null, readmission: this.joinedRows.readmission(deviceId) };
+    return { refused: answer, holdUntil: this.joinedRows.row(deviceId)?.hold_until ?? null };
   }
 
 
@@ -2324,8 +2325,7 @@ export class DeviceStore {
       this.publish(decision);
       return true;
     }
-    const held = this.joinedRows?.row(notice.row);
-    return held?.key === notice.key && held.origin.admit_no === notice.no && (this.joinedRows?.itsMe(held.id, sayer) ?? false);
+    return false;
   }
 
   private provedSayer(id: string, key: string | undefined): Sayer | null {
