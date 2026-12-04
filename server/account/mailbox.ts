@@ -367,11 +367,6 @@ export class AccountMailbox {
     const key = this.listingKey(binding);
     if (key === null) return "refused";
     if (this.listingStands(key)) return "confirmed";
-    if (this.options.devices.linkBinding() === binding) {
-      await this.readSnapshot();
-      if (this.options.devices.linkBinding() !== binding) return "refused";
-      return this.listingFresh(binding) ? "confirmed" : "unreachable";
-    }
     const verdict = await (this.listingCheck?.key === key ? this.listingCheck.verdict : this.checkListing(binding));
     if (verdict !== "confirmed") return verdict;
     const now = this.listingKey(binding);
@@ -440,13 +435,25 @@ export class AccountMailbox {
     const account = devices.account();
     let identity: RelayIdentity | undefined;
     try { identity = this.options.identity(); } catch { return "refused"; }
-    if (!identity || account === null || devices.serviceBinding() !== binding || this.stopped) return "refused";
+    if (!identity || account === null || this.stopped) return "refused";
     const serverId = identity.server_id;
     const listing = devices.serviceListing();
-    const bound = () => !this.stopped && devices.serviceBinding() === binding && this.options.identity()?.server_id === serverId;
+    const linked = devices.linkBinding() === binding;
+    const bound = () => !this.stopped && devices.account() === account && (linked ? devices.linkBinding() : devices.serviceBinding()) === binding
+      && this.options.identity()?.server_id === serverId;
+    if (!bound()) return "refused";
     // every answer is for the listing it asked about: one that a pin or a clear replaced meanwhile decides nothing
     const current = () => bound() && devices.serviceListing() === listing;
     try {
+      if (linked) {
+        // This mailbox response names the listing of the PC proving its identity. It is not a device-list read.
+        const named = (await this.page(identity, account, null)).listing;
+        if (!current()) return "refused";
+        if (named === undefined) return "unreachable";
+        if (named === null || (listing !== undefined && named !== listing)) return "refused";
+        if (listing === undefined) devices.pinServiceListing(binding, named);
+        return bound() && devices.serviceListing() === named ? "confirmed" : "refused";
+      }
       if (listing !== undefined) {
         const answer = await this.listingCompleted(identity, { account, listing_id: listing });
         return answer === "changed" || !current() ? "refused" : answer;
@@ -543,7 +550,7 @@ export class AccountMailbox {
       }, { ...ports, scope: () => this.stopped ? null : ports.scope(),
         // the snapshot is whole and checked, so the service answered this PC: the listing's answer is the newest thing the commit rests on
         // one a link bound lets more in only under the listing its rows were let in under, named by this read's own mailbox
-        widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : (pinned === undefined ? named !== null : named === pinned),
+        widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : (linked === null || (typeof named === "string" && (pinned === undefined || named === pinned))),
         narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot); this.options.devices.narrowedRead(); },
       });
       if (step2Off && !this.stopped) ports.step2Off?.();

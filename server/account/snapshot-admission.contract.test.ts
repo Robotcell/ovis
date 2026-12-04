@@ -125,6 +125,20 @@ test("a device-linked PC grants its cached keys offline only within its own list
   } finally { for (const fn of close.reverse()) fn(); }
 });
 
+test("a linked PC can renew its own confirmation while the device snapshot is unavailable", async () => {
+  const close: (() => void)[] = [];
+  const clock = new TestClock();
+  let outage = false;
+  try {
+    const { fixture, serverId, device } = await createListedPc(fn => close.push(fn), clock,
+      req => outage && new URL(req.url).pathname === "/v1/pc/snapshot" ? new Response(null, { status: 503 }) : undefined);
+    outage = true;
+    clock.advance(LISTING_CONFIRMED_MS + 1);
+    const link = await relayConnection(fixture, { serverId });
+    expect(await bounded(Promise.race([link.auth(device, [ACCOUNT_LISTING_ERRORS]), link.serverError]))).toMatchObject({ device_id: device.id });
+  } finally { for (const fn of close.reverse()) fn(); }
+});
+
 test.each([false, true])("a snapshot that cannot widen closes removed sessions (locally paired=%s)", async local => {
   const close: (() => void)[] = [];
   let noMailbox = false;
