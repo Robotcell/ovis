@@ -1,5 +1,5 @@
 /**
- * /api/account/lock and /api/account/unlock (strict mode, docs/account.md#confirmed-on-this-pc): a window on this PC
+ * /api/account/lock and /api/account/unlock (strict mode, going away with the Step 2 removal): a window on this PC
  * asks, the act goes on this PC's screen (server/account/local-confirm.ts), and only the screen's approval writes the
  * lock or unlock record. Nothing from afar asks: a request through the relay or from a paired device is refused
  * local_required. A PC in no account offers no lock, and neither does one with no screen proof (macOS and Windows this

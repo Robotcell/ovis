@@ -1,5 +1,5 @@
 /**
- * The one guard of a locked PC (strict mode, docs/account.md#limits-of-this-release), asked where access is decided
+ * The one guard of a locked PC (strict mode, going away with the Step 2 removal), asked where access is decided
  * and nowhere else. While this PC's log holds a lock, a request gets in only as a row whose key was approved on this
  * PC's screen (`origin.from` `pc`) or as PC-local: a loopback window that gave local proof on the confirm page. The
  * access token, Portal, a Tailscale login and the open LAN count for nothing. While the log cannot be read (strict)
