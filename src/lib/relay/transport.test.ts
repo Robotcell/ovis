@@ -31,9 +31,10 @@ afterEach(async () => {
   setTransport(nativeTransport);
 });
 
-async function fixture(options: Partial<RelaySessionOptions> = {}, { relay = "wss://relay.example", unreachable = 0, named, socket, handOffSavedRefusals = false }: {
+async function fixture(options: Partial<RelaySessionOptions> = {}, { relay = "wss://relay.example", unreachable = 0, named, socket, handOffSavedRefusals = false, carrierCloseError = new TypeError("Carrier dropped") }: {
   /** `named`: the relays the PC names on admission; `socket`: what a re-race opens its pings with */
   relay?: string; unreachable?: number; named?: readonly string[]; socket?: RelayChannelOptions["socket"]; handOffSavedRefusals?: boolean;
+  carrierCloseError?: Error;
 } = {}) {
   const app = relayFixture();
   cleanups.push(() => app.close());
@@ -79,7 +80,7 @@ async function fixture(options: Partial<RelaySessionOptions> = {}, { relay = "ws
       await connection.auth(device);
       const notify = config.onClose ?? (() => {});
       callbacks.push(notify);
-      void connection.closed.then(() => notify(new TypeError("Carrier dropped")));
+      void connection.closed.then(() => notify(carrierCloseError));
       const carrier = { open: true };
       carriers.push(carrier);
       return {
@@ -661,10 +662,15 @@ it("stops reconnecting once the PC refuses the device for good, and tells the sh
 });
 
 it("hands a temporary refusal on saved-key reconnect to the shell, without a competing transport retry", async () => {
-  const f = await fixture({ dispatch: async () => Response.json({ ok: true }) }, { handOffSavedRefusals: true });
+  const f = await fixture({ dispatch: async () => Response.json({ ok: true }) }, {
+    handOffSavedRefusals: true,
+    carrierCloseError: new MuxProtocolError("internal_error", "Relay socket closed"),
+  });
   const refused = new MuxProtocolError("internal_error", "PC could not sign in this device yet");
   f.attempts.refusal = refused;
   await f.drop();
+  expect(f.fatal).toEqual([]);
+  expect([...f.clock.tasks.values()].map((task) => task.at - f.clock.now())).toEqual([RETRY_FIRST_MS]);
   f.clock.advance(RETRY_FIRST_MS);
   await expect(f.transport.connect()).rejects.toBe(refused);
   expect(f.fatal).toEqual([refused]);
