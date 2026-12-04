@@ -3002,7 +3002,7 @@ export class DeviceStore {
       for (const row of joined) this.closeAccountSessions(row.id);
       throw denied;
     }
-    this.dropBeforeWrite(rows, by, undefined, { ids: joined.map(row => row.id), reason: "revoke" }, undefined, { key });
+    this.dropBeforeWrite(rows, by, undefined, { ids: joined.map(row => row.id), reason: "revoke", durableDeny: true }, undefined, { key });
     return true;
   }
 
@@ -3188,14 +3188,14 @@ export class DeviceStore {
    * P8 steps 2 to 5 for rows the deny already covers: the gate in memory, the rows out of memory, their sessions and
    * codes ended, each removal told; then the registry write, whose failure is thrown only after all of that.
    */
-  private dropBeforeWrite(gone: readonly StoredDevice[], by: DeviceRemovedEvent["by"], why?: string, joined?: { ids: string[]; reason: "remove" | "revoke" | "list" }, user?: string, removedSigner?: { key: string | undefined; account?: string }): void {
+  private dropBeforeWrite(gone: readonly StoredDevice[], by: DeviceRemovedEvent["by"], why?: string, joined?: { ids: string[]; reason: "remove" | "revoke" | "list"; durableDeny?: true }, user?: string, removedSigner?: { key: string | undefined; account?: string }): void {
     if (gone.length === 0 && !joined?.ids.length) return;
     const next = this.devices.filter((d) => !gone.includes(d));
     const gate = this.gateClosedAt ?? this.devices[0]?.created_at ?? new Date().toISOString();
     this.devices = next;
     this.gateClosedAt = gate;
     if (gone.some((d) => this.pending?.holders.has(d.id))) this.endPairing(undefined, "revoked");
-    if (joined?.ids.length) this.joinedRows?.removeRows(joined.ids, joined.reason, id => this.closeAccountSessions(id));
+    if (joined?.ids.length) this.joinedRows?.removeRows(joined.ids, joined.reason, id => this.closeAccountSessions(id), joined.durableDeny);
     for (const device of gone) this.closeAccountSessions(device.id);
     try { for (const device of gone) this.journalRemoval(device, by, why, user); } catch (error) {
       // a removal its journal does not hold writes nothing more: its rows stay out by row and the PC closed (P24, P8)
@@ -3302,7 +3302,7 @@ export class DeviceStore {
     if (this.evidence) this.joinedRows?.pruneDenied(this.evidence, "revoke_all");
     const joined = this.joinedRows?.rows().filter(row => intent.covers(row.origin.admit_no)) ?? [];
     this.tombstone([...rows, ...joined.map((row) => this.joinedAsStored(row))], Date.now(), "revoke_all");
-    if (joined.length) this.joinedRows?.removeRows(joined.map(row => row.id), "revoke_all", id => this.closeAccountSessions(id));
+    if (joined.length) this.joinedRows?.removeRows(joined.map(row => row.id), "revoke_all", id => this.closeAccountSessions(id), true);
     if (intent.remainingListedOnly) return;
     this.save([], gate);
     this.devices = [];
@@ -3533,7 +3533,7 @@ export class DeviceStore {
       this.dropWaiting([key]);
       if (denied !== null) { this.keepOut(gone); for (const row of listed) this.closeAccountSessions(row.id); throw denied; }
       this.keepOutNodesOfRecordDrop(gone);
-      this.dropBeforeWrite(gone, record.by, "remove", { ids: listed.map(row => row.id), reason: "remove" });
+      this.dropBeforeWrite(gone, record.by, "remove", { ids: listed.map(row => row.id), reason: "remove", durableDeny: true });
       if (pending.length) writePrivateState(this.pendingTombstonePath, { v: 1, tombstones: pending });
       else rmSync(this.pendingTombstonePath, { force: true });
       return gone.length > 0 || listed.length > 0;

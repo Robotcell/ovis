@@ -105,9 +105,9 @@ export class AccountDeviceStore implements AccountRowSource {
     return { kind: "drop", row: row.id, key: row.key, account, no: row.origin.admit_no, reason, drop };
   }
 
-  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void): void {
+  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void, durableDeny?: true): void {
     this.usable();
-    this.persistDrops(this.file.devices.filter(row => ids.includes(row.id)), reason, close);
+    this.persistDrops(this.file.devices.filter(row => ids.includes(row.id)), reason, close, durableDeny);
   }
 
   live(id: string): boolean {
@@ -179,7 +179,7 @@ export class AccountDeviceStore implements AccountRowSource {
   }
 
   /** A restart can only recover the narrowed cache. If replacement fails, invalidate the stale file. */
-  private persistDrops(rows: readonly AccountRow[], reason: DropReason, close?: AccountRowPorts["closeSessions"]): string[] {
+  private persistDrops(rows: readonly AccountRow[], reason: DropReason, close?: AccountRowPorts["closeSessions"], durableDeny?: true): string[] {
     if (!rows.length) return [];
     const ids = new Set(rows.map(row => row.id));
     if (reason === "revoke" || reason === "remove" || reason === "revoke_all" || reason === "block") {
@@ -187,7 +187,8 @@ export class AccountDeviceStore implements AccountRowSource {
     }
     try { this.write({ ...this.file, devices: this.file.devices.filter(row => !ids.has(row.id)) }); }
     catch (error) {
-      try { if (existsSync(this.path)) unlinkSync(this.path); }
+      // Revoke/revoke-all and signed removals have their own durable deny. Their recovery needs the old row IDs.
+      try { if (!durableDeny && existsSync(this.path)) unlinkSync(this.path); }
       finally { this.detach(rows, reason, close); }
       throw error;
     }

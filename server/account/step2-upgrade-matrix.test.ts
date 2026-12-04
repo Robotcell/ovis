@@ -7,7 +7,7 @@ import { parseAccountDevicesFile } from "../../shared/account-snapshot.ts";
 import { FakeAccountService } from "../../shared/account-service-fake.ts";
 import { openRelayChannel } from "../../shared/relay-channel.ts";
 import type { RelayDevice } from "../../shared/relay-device.ts";
-import { ACCOUNT_OPENS_ALL_FEATURE } from "../../shared/relay-mux.ts";
+import { ACCOUNT_LISTING_ERRORS, ACCOUNT_OPENS_ALL_FEATURE } from "../../shared/relay-mux.ts";
 import { createServer } from "../index.ts";
 import { handleRequest } from "../dispatch.ts";
 import { readDeviceRegistry } from "../devices.ts";
@@ -606,13 +606,30 @@ test.skipIf(!available).each(provenanceCells)("credential provenance=%s carrier=
       await check(release, id, true);
       expect(devices.isMemberOf(id, ACCOUNT)).toBe(member);
     } finally { await release.stop(); }
+    const service = new FakeAccountService();
+    service.opensAll = true;
+    await registerSnapshotPc(service, { stateDir }, identity);
+    service.registerDevice(ACCOUNT, current.spki, "Test phone");
+    let online = false;
     const upgraded = createServer({ stateDir, port: 0, hostname: "127.0.0.1", token: "matrix-owner",
-      accountOpensAll: true, tailscaleOwner: null, sidecar: false, accountService: { url: "off" } });
+      accountOpensAll: true, tailscaleOwner: null, sidecar: false, accountService: { url: "https://account.test",
+        fetch: req => online ? service.fetch(req) : Promise.reject(new TypeError("PC offline")) } });
     try {
-      await check(upgraded, id, false);
-      const { devices } = upgraded.context.services;
+      const { devices, accountMailbox } = upgraded.context.services;
       expect(devices.isMemberOf(id, ACCOUNT)).toBe(member);
       expect(devices.isAccountApproverSession(id, current.spki)).toBe(false);
+      if (provenance === "signed-add" || provenance === "moved-key") {
+        // Neither is a credential for this key independently paired on this PC. A prior release's row alone cannot
+        // establish current PC membership. After confirmation the same legacy ID and wire negotiation still work.
+        const closes: (() => void)[] = [];
+        try {
+          const link = await relayConnection({ stateDir, app: upgraded, closes, close: () => {} }, { serverId: identity.server_id });
+          expect(await bounded(Promise.race([link.auth(credentials(id), [ACCOUNT_LISTING_ERRORS]), link.serverError]))).toBe("account_unreachable");
+        } finally { for (const close of closes) close(); }
+        online = true;
+        expect(await accountMailbox.readSnapshot()).toMatchObject({ committed: true });
+      }
+      await check(upgraded, id, false);
     } finally { await upgraded.stop(); }
   } finally { rmSync(stateDir, { recursive: true, force: true }); }
 }, 15_000);

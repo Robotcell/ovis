@@ -225,31 +225,17 @@ test("a PC with an account member keeps the member's approval: its own window ge
   expect(pc.app.context.services.relay.approvals.ownJoins()).toHaveLength(1);
 });
 
-/**
- * What keeps a first join's key out on this PC, made while the join waits for its approval: each is named to this PC's
- * own window and `ovis approve` (`held_why`), an approval here lets nobody in, and the device hears why.
- */
-const keptOut: readonly { why: string; heard: string; make: (pc: Pc, device: Phone) => Promise<void> }[] = [
-
-  { why: "account_removed", heard: "kept_out_account_removed", make: async (pc, device) => {
-    pc.devices.removeAccountKey(device.spki, "acct_1", { id: newRecordId(), issuedAt: new Date().toISOString() });
-  } },
-];
-
-for (const { why, heard, make } of keptOut) {
-  test(`a first join of a key this PC keeps out (${why}) is named so to ovis approve, and the device approved anyway hears why`, async () => {
-    const pc = await boundPc("darwin");
-    const device = await phone();
-    const waiting = ownJoinWaiting(pc);
-    const { link, next, digits } = await join(pc, device);
-    await waiting;
-    await make(pc, device);
-    const listed = await http(pc, "/api/relay/joins", terminal(pc));
-    expect(listed.body.joins).toEqual([expect.objectContaining({ digits, held_why: why })]);
-    expect(listed.body.joins![0]!.list_held).toBeUndefined();
-    expect((await http(pc, "/api/relay/join", terminal(pc), { id: listed.body.joins![0]!.id, digits })).status).toBe(200);
-    link.mux.sendSession({ type: FrameType.PAIR_CONFIRM, flags: 0, stream_id: 0, payload: { confirmed: true } });
-    expect(await next(FrameType.AUTH_OK)).toMatchObject({ type: FrameType.SESSION_ERROR, payload: { code: "auth_failed", message: heard } });
-    expect(pc.devices.hasKey(device.spki)).toBe(false);
-  });
-}
+test("removal cancels an in-flight first join so the owner's stale approval cannot admit its key", async () => {
+  const pc = await boundPc("darwin");
+  const device = await phone();
+  const waiting = ownJoinWaiting(pc);
+  const { next, digits } = await join(pc, device);
+  await waiting;
+  const [prior] = pc.app.context.services.relay.approvals.ownJoins();
+  expect(prior).toBeDefined();
+  pc.devices.removeAccountKey(device.spki, "acct_1", { id: newRecordId(), issuedAt: new Date().toISOString() });
+  expect(await next(FrameType.AUTH_OK)).toMatchObject({ type: FrameType.SESSION_ERROR, payload: { code: "auth_revoked" } });
+  expect((await http(pc, "/api/relay/joins", terminal(pc))).body.joins).toEqual([]);
+  expect((await http(pc, "/api/relay/join", terminal(pc), { id: prior!.id, digits })).status).not.toBe(200);
+  expect(pc.devices.hasKey(device.spki)).toBe(false);
+});

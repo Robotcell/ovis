@@ -30,7 +30,7 @@ export interface AccountRowSource {
   standing(id: string): boolean;
   access(id: string): AccessAnswer;
   pruneDenied(evidence: RemovalEvidence, legacyRevoke?: "revoke_all"): void;
-  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void): void;
+  removeRows(ids: readonly string[], reason: DropReason, close?: (id: string) => void, durableDeny?: true): void;
   /** Authenticated use of the row on this PC (P9): a proved sign-in, or a request of its session. */
   seen(id: string): void;
 }
