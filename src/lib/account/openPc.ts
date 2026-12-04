@@ -19,13 +19,14 @@ export function nextOpenStep(refusal: OpenRefusal, triedAgain: boolean): OpenSte
 }
 
 /**
- * The account refusal a relay sign-in failed with, or null for any other failure (today's handling stays). The relay
- * parser checked the hold state when it read the frame (Track D, S2-25); a held refusal without one is not trusted.
+ * A relay sign-in refusal the shell can handle. Only an account-key sign-in falls back to pairing on a missing
+ * listing or admission. Saved pairings also wait out legacy holds and temporary failures.
+ * The relay parser checked the hold state when it read the frame; a held refusal without one is not trusted.
  */
-export function openRefusalOf(error: unknown): OpenRefusal | null {
+export function openRefusalOf(error: unknown, accountKey: boolean): OpenRefusal | null {
   if (!(error instanceof MuxProtocolError)) return null;
   const code: string = error.code;
-  if (code === "not_listed" || code === "admission") return { code };
+  if (accountKey && (code === "not_listed" || code === "admission")) return { code };
   if (code === "account_unreachable" || code === "account_readd_required" || code === "internal_error") return { code: "unavailable" };
   const hold: unknown = (error as { hold?: unknown }).hold;
   if (code !== "held" || typeof hold !== "object" || hold === null || typeof (hold as { reason?: unknown }).reason !== "string") return null;

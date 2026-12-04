@@ -2,6 +2,8 @@ export const DASHBOARD_JA: Record<string, string> = {
   "Add {name} to your account": "{name} をアカウントに追加",
   "Add this device to {name}": "このデバイスを {name} に追加",
   "Type the number {name} shows on its own screen, then approve there.": "{name} 自身の画面に表示された番号を入力し、その PC で承認します。",
+  "Compare with the number on {name}, then approve on that PC.": "{name} に表示された番号と照合し、その PC で承認します。",
+  "Compare with the number on {name}": "{name} に表示された番号と照合",
   "Ask to join": "参加を申請",
   "A new number is shown on {name} because the previous number changed.": "前の番号が変わったため、{name} に新しい番号が表示されています。",
   "Check that this number matches where you approve, then approve.": "承認する画面でこの番号と同じか確かめてから、承認してください。",

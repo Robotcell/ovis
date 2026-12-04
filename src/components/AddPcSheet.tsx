@@ -116,7 +116,9 @@ export function AddPcSheet({ mode, pc, state, onJoin, onPair, onMatch, onRetry, 
   const pairActions = (secondary: ReactNode, primary: ReactNode): ReactNode => phone ? <>{primary}{secondary}</> : <>{secondary}{primary}</>;
   let title: string, sub: string, body: ReactNode = null, actions: ReactNode;
   title = mode === "new" ? t("Add {name} to your account", { name }) : t("Add this device to {name}", { name });
-  sub = t("Type the number {name} shows on its own screen, then approve there.", { name });
+  sub = mode === "new"
+    ? t("Type the number {name} shows on its own screen, then approve there.", { name })
+    : t("Compare with the number on {name}, then approve on that PC.", { name });
   switch (phase) {
     case "start":
       actions = mode === "new"
@@ -249,7 +251,7 @@ export function AddPcSheet({ mode, pc, state, onJoin, onPair, onMatch, onRetry, 
     [t("Ready"), t("This device can open {name}", { name })],
   ] : [
     [t("Pair"), t("The PC decides who gets in, not the account")],
-    [t("Type the number {name} shows", { name }), t("Proves you are looking at that PC")],
+    [t("Compare with the number on {name}", { name }), t("Proves you are looking at that PC")],
     [t("Approve on {name}", { name }), t("The PC decides who gets in, not the account")],
     [t("Ready"), t("This device can open {name}", { name })],
   ]).map(([label, detail], step) => ({ label, detail, status: statuses[step] ?? "todo" }));
