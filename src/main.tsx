@@ -72,7 +72,10 @@ const start = (): void => {
   if (shellMode() === "relay") bootRelayShell(mount, renderApp);
   else renderApp();
 };
-// Settings opened by the address is drawn in the app's first commit, as before it had a chunk of its own: its history
-// entry comes before any the app's first effects push (a file preview's); a chunk that does not load is told by Settings
-if (signInReturn === null && reader === null && new URLSearchParams(pageSearch()).get("settings")) void SettingsDialog.preload().then(start, start);
-else start();
+// A surface the address opens is drawn in the first commit, as before it had a chunk of its own. Settings' history entry
+// comes before any the app's first effects push (a file preview's); the reader reads the PC while the relay's carrier
+// the shell just handed over is still open. A chunk that does not load is told by the surface's own boundary.
+const opening = signInReturn !== null ? null : reader !== null ? FileReader.preload()
+  : new URLSearchParams(pageSearch()).get("settings") ? SettingsDialog.preload() : null;
+if (opening === null) start();
+else void opening.then(start, start);
