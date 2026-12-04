@@ -645,15 +645,19 @@ it("keeps the growing pause after such waits while the page is hidden", async ()
   expect([...f.clock.tasks.values()].map((task) => task.at - f.clock.now())).toEqual([4000]);
 });
 
-it("stops reconnecting once the PC refuses the device for good, and tells the shell", async () => {
-  const f = await fixture({ dispatch: async () => Response.json({ ok: true }) });
-  const revoked = new MuxProtocolError("auth_revoked", "Device revoked");
-  f.attempts.refusal = revoked;
+it.each(["auth_revoked", "auth_failed"] as const)("stops a saved reconnect and tells the shell when the PC answers %s", async (code) => {
+  const f = await fixture({ dispatch: async () => Response.json({ ok: true }) }, {
+    handOffSavedRefusals: true,
+    carrierCloseError: new MuxProtocolError("internal_error", "Relay socket closed"),
+  });
+  const refusal = new MuxProtocolError(code, code);
+  f.attempts.refusal = refusal;
   await f.drop();
+  expect(f.fatal).toEqual([]);
   expect([...f.clock.tasks.values()].map((task) => task.at - f.clock.now())).toEqual([RETRY_FIRST_MS]);
   f.clock.advance(RETRY_FIRST_MS);
-  await expect(f.transport.connect()).rejects.toBe(revoked);
-  expect(f.fatal).toEqual([revoked]);
+  await expect(f.transport.connect()).rejects.toBe(refusal);
+  expect(f.fatal).toEqual([refusal]);
   expect(f.clock.tasks.size).toBe(0);
   expect(f.attempts.count).toBe(2);
   await expect(f.transport.fetch("/api/after")).rejects.toBeInstanceOf(TypeError);
