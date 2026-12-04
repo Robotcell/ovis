@@ -355,9 +355,7 @@ export function createServer(
   const merge = sibling && !untouched ? mergeSiblingState(stateDir, sibling, undefined, opensAll ? { ...bindingRule, holdImports: false,
     dropConflictingKeys: true, sharedLegacyIdentity, onScreenApprovedTwin: (twin) => screenApprovedTwins.push(twin),
     ...(moved.length ? { moved: (row: StoredDevice) => moved.reduce(markBeforeMove, row) } : {}) } : {}) : null;
-  // With no merge this start (a sibling now of another identity, or none given), only credentials an earlier merge
-  // witnessed stay Step 1 credentials; a merge that ran decides alone, so its deletions still veto.
-  const siblingLegacyCredential = merge ? merge.legacyCredential : opensAll && !untouched ? recordedLegacyCredential(stateDir) : undefined;
+  const siblingLegacyCredential = merge ? merge.legacyCredential : !untouched ? recordedLegacyCredential(stateDir) : undefined;
   const accountBlocked = migrationError ?? accountMerge;
   // the tailnet nodes the owner removed stay removed in both folders, as their tombstones do (tailnet-nodes.ts)
   let tailnetMerge: string | null = null;
@@ -370,8 +368,7 @@ export function createServer(
   const rowsForDevices = (devices: DeviceStore) => opened.rows = deviceStoreRows({ stateDir, serverId: serverIdNow, pc: pcAccount }, devices,
     key => accountMailbox.listHeld(key));
   const devices: DeviceStore = new DeviceStore(stateDir, merge?.devicesBlocked ?? pcAccount.strict, accountBlocked, {
-    pc: pcAccount, joinedRows: rowsForDevices,
-    ...(siblingLegacyCredential ? { siblingLegacyCredential } : {}),
+    pc: pcAccount, joinedRows: rowsForDevices, siblingLegacyCredential,
     ...(merge?.devicesBlocked === null && screenApprovedTwins.length > 0 ? { twinScreenOrigin: (row: StoredDevice) => screenApprovedTwins.find(twin =>
       twin.id === row.id && twin.relay_public_key === row.relay_public_key && twin.token_hash === row.token_hash)?.origin } : {}),
   });

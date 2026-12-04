@@ -551,7 +551,7 @@ export class AccountMailbox {
         // the snapshot is whole and checked, so the service answered this PC: the listing's answer is the newest thing the commit rests on
         // one a link bound lets more in only under the listing its rows were let in under, named by this read's own mailbox
         widen: async () => binding !== null ? await this.checkListing(binding) === "confirmed" && this.listingFresh(binding) : (linked === null || (typeof named === "string" && (pinned === undefined || named === pinned))),
-        narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot); this.options.devices.narrowedRead(); },
+        narrow: (snapshot) => { this.options.devices.dropListedRemoved(snapshot); },
       });
       if (step2Off && !this.stopped) ports.step2Off?.();
       const devices = this.options.devices;

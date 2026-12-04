@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exportAccountKey, newRecordId, signAccountRecord, signSafetyRecord, type BlockRecord, type SafetyRecord } from "../../shared/account-records.ts";
+import { exportAccountKey, newRecordId, signAccountRecord, type SafetyRecord } from "../../shared/account-records.ts";
 import { DeviceStore } from "../devices.ts";
 import { loadRelayIdentity } from "../relay/identity.ts";
 import { DeviceJournal } from "./device-journal.ts";
@@ -49,10 +49,6 @@ async function member(devices: DeviceStore): Promise<Key & { id: string }> {
   return k;
 }
 
-const block = (target: string, by: Key): Promise<BlockRecord> =>
-  signSafetyRecord({ v: 1, kind: "block", account: ACCOUNT, target, target_no: 9, signer: by.spki, signer_no: 1, signed_at: new Date().toISOString(), nonce: newRecordId() }, by.keys.privateKey) as Promise<BlockRecord>;
-const lift = (blockId: string, by: Key): Promise<SafetyRecord> =>
-  signSafetyRecord({ v: 1, kind: "lift", account: ACCOUNT, target: blockId, signer: by.spki, signer_no: 1, signed_at: new Date().toISOString() }, by.keys.privateKey);
 
 const remove = (target: string, by: Key) =>
   signAccountRecord({ v: 1, kind: "remove", account: ACCOUNT, key: target, issued_at: new Date().toISOString(), id: newRecordId(), signer: by.spki }, by.keys.privateKey);
@@ -174,30 +170,6 @@ describe("a block holds only while its signer is a member here (P16, P19, T73)",
     const { devices } = pc();
     const signer = await member(devices);
     expect(devices.revokeAll()).toContain(signer.id);
-  });
-
-  test("P23: a lift gives no authority when this PC has no admission number for its signer or its target", async () => {
-    const { devices, log } = pc();
-    const [signer, target] = [await member(devices), await member(devices)];
-    // a block whose target has no number here (joined unknown): no lift ends it
-    const unknownTarget = await block(target.spki, signer);
-    log.append({ record: unknownTarget, got: "handed", asof: { signer_no: null, target_no: null, after: null, joined: null, signer_removed: false } });
-    expect(await devices.liftAuthority(await lift(unknownTarget.id, signer))).toBe(false);
-    // a signer whose row has no origin here, however old its row is
-    const other = pc();
-    const [s2, t2] = [await member(other.devices), await member(other.devices)];
-    const record = await block(t2.spki, s2);
-    await other.devices.applyBlock(record, "handed");
-    (other.devices as unknown as { devices: { id: string; origin?: unknown }[] }).devices.find((row) => row.id === s2.id)!.origin = undefined;
-    expect(await other.devices.liftAuthority(await lift(record.id, s2))).toBe(false);
-  });
-
-  test("P23: a lift from a key with no member row here, of a block whose target has no number here, lifts nothing", async () => {
-    const { devices, log } = pc();
-    const [stranger, target] = [await key(), await key()];
-    const record = await block(target.spki, stranger);
-    log.append({ record, got: "handed", asof: { signer_no: null, target_no: null, after: null, joined: null, signer_removed: false } });
-    expect(await devices.liftAuthority(await lift(record.id, stranger))).toBe(false);
   });
 
   test("T51, seam for S2-25: a failed list write propagates", () => {

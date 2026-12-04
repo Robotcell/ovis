@@ -5,7 +5,7 @@ import { commitmentHolds, fromBase64Url, PAIR_APPROVAL_MS, pairDigits, randomPai
 import { deriveServerId, proofKey, serverChallenge, verifyServerProof } from "../../shared/relay-server-proof.ts";
 import { MuxEngine, MuxStreamError } from "../../shared/relay-mux-engine.ts";
 import type { HttpStream, MuxClock, SessionFrame, WsStream } from "../../shared/relay-mux-engine.ts";
-import { ACCOUNT_FEATURE, ACCOUNT_LISTING_ERRORS, ACCOUNT_OPENS_ALL_FEATURE, AUTH_RECEIPTS_MAX, DIRECT_CARRIER, DIRECT_TAILNET, FrameType, KEY_PROOF_FEATURE, LARGE_WS_MESSAGES, LIMITS_V1, MuxProtocolError, PAIR_INTENT_ACCOUNT, PAIR_INTENT_PC, PAIR_INTENT_VOUCHED, PAIR_PC_PROOF, PAIR_SAS_FEATURE, RELAY_HINTS, RELAY_PROTOCOL, REQUEST_HEADERS, RESPONSE_HEADERS, SERVER_TIME_HEADER, WS_CONTINUATION_CAPACITY } from "../../shared/relay-mux.ts";
+import { ACCOUNT_FEATURE, ACCOUNT_LISTING_ERRORS, ACCOUNT_OPENS_ALL_FEATURE, DIRECT_CARRIER, DIRECT_TAILNET, FrameType, KEY_PROOF_FEATURE, LARGE_WS_MESSAGES, LIMITS_V1, MuxProtocolError, PAIR_INTENT_ACCOUNT, PAIR_INTENT_PC, PAIR_INTENT_VOUCHED, PAIR_PC_PROOF, PAIR_SAS_FEATURE, RELAY_HINTS, RELAY_PROTOCOL, REQUEST_HEADERS, RESPONSE_HEADERS, SERVER_TIME_HEADER, WS_CONTINUATION_CAPACITY } from "../../shared/relay-mux.ts";
 import type { HeaderList, PairApprover, SessionError } from "../../shared/relay-mux.ts";
 import { PC_CODE_ACCOUNT_ONLY } from "../../shared/relay-mux.ts";
 import type { BlockReceipt } from "../../shared/account-devices-api.ts";
@@ -162,7 +162,6 @@ export class RelaySession {
   private pcCodeAdd = false;
   /** this session's pairing that waits for the proof, then for this PC's screen */
   private keyProofSession: string | undefined;
-  private authReceipts = false;
   private hinting = false;
   /** The app offered the account-opens-all mux feature on a PC with Step 2 on: it reads the account refusal codes. */
   private accountCodes = false;
@@ -408,10 +407,9 @@ export class RelaySession {
         this.proofNegotiated = !!this.sasBinding && intents[0] === PAIR_INTENT_VOUCHED && this.options.services.devices.opensAll() && frame.payload.features.includes(PAIR_PC_PROOF);
         if (this.proofNegotiated) selected.push(PAIR_PC_PROOF);
         if (this.pcCodeAdd && this.options.services.devices.accountPolicyActive()) selected.push(PC_CODE_ACCOUNT_ONLY);
-        this.authReceipts = this.options.services.devices.accountPolicyActive() && frame.payload.features.includes(ACCOUNT_OPENS_ALL_FEATURE);
+        this.accountCodes = this.options.services.devices.accountPolicyActive() && frame.payload.features.includes(ACCOUNT_OPENS_ALL_FEATURE);
         // out of the account that stopped listing it: the account sign-in is taken, so the key it names can be proved and told why
-        if (this.authReceipts || (this.listingErrors && frame.payload.features.includes(ACCOUNT_OPENS_ALL_FEATURE) && this.options.services.devices.readdRequired())) selected.push(ACCOUNT_OPENS_ALL_FEATURE);
-        this.accountCodes = this.authReceipts;
+        if (this.accountCodes || (this.listingErrors && frame.payload.features.includes(ACCOUNT_OPENS_ALL_FEATURE) && this.options.services.devices.readdRequired())) selected.push(ACCOUNT_OPENS_ALL_FEATURE);
         // an app from 0.5.10 to 0.5.13 offers the signed list's features (account-list-1, account-list-allow-1): they are
         // never selected, as by a PC that follows no list, and one that requires them is refused here
         if (frame.payload.required_features.some((feature) => !selected.includes(feature) && !(feature === RELAY_HINTS && this.hinting) && !(feature === DIRECT_CARRIER && this.directing) && !(feature === DIRECT_TAILNET && this.tailnet) && !(feature === LARGE_WS_MESSAGES && large))) { this.close("unsupported_extension"); return; }
@@ -438,16 +436,6 @@ export class RelaySession {
           : devices.pairRelay(frame.payload.code, frame.payload.label, frame.payload.public_key, undefined, this.admitNewDevice)?.device;
         // no auth_failed: the code held and was not spent, and the relay closes this client for the pass
         if (this.refused) return;
-        if (frame.type === FrameType.AUTH && device && devices.catchingUp(device.id)) {
-          const binding = devices.serviceBinding();
-          if (binding !== null && devices.accountOnly(device.id)) {
-            const verdict = await this.listingVerdict(binding);
-            if (!this.mux.active) return;
-            if (verdict !== "confirmed") { this.refuseListing(verdict); return; }
-          }
-          this.close("internal_error");
-          return;
-        }
         if (frame.type === FrameType.AUTH && device === null && devices.opensAll()) {
           // Step 2 (S2-25): an account-joined row signs in with its registered key; its refusal is told only after the proof
           const joined = await devices.matchAccountRelay(frame.payload.device_id, this.nonce, frame.payload.signature, this.options.serverId);
@@ -463,12 +451,6 @@ export class RelaySession {
         if (!device && this.listingErrors && frame.type === FrameType.AUTH && devices.readdRequired()
           && await devices.provedFormerAccountKey(frame.payload.device_id, { nonce: this.nonce, signature: frame.payload.signature, serverId: this.options.serverId })) {
           if (this.mux.active) this.refuseListing("readd");
-          return;
-        }
-        if (!device && this.authReceipts && frame.type === FrameType.AUTH) {
-          const receipts = await devices.refusedRelayReceipts(frame.payload.device_id, { nonce: this.nonce, signature: frame.payload.signature, serverId: this.options.serverId });
-          if (!this.mux.active) return;
-          this.close("auth_failed", receipts.slice(-AUTH_RECEIPTS_MAX));
           return;
         }
         if (device && frame.type === FrameType.AUTH) await this.enterProved(device);
@@ -767,7 +749,6 @@ export class RelaySession {
     const row = devices.sessionRow(device.id);
     if (!row || !this.mux.active) {
       // a row that began to wait for a read meanwhile (the hour ended, or it was made after it) keeps its key
-      if (!row && this.mux.active && devices.opensAll() && devices.waitsForRead(device.id)) { this.close(this.listingErrors ? "account_unreachable" : "internal_error"); return; }
       // a row that stopped standing while its proof was checked (an account row that expired) ends the session; with
       // the flag off nothing changes
       if (!row && this.mux.active && devices.opensAll()) { this.close("auth_failed"); return; }

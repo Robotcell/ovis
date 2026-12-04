@@ -8,7 +8,6 @@ import { mergeRegistries } from "../state-merge.ts";
 import { relayFixture } from "../relay/test-helpers.ts";
 import { ADMISSION_FILE, compareAdmission, isRowOrigin, remoteReach } from "./admission-order.ts";
 import { PcAccountState } from "./pc-binding.ts";
-import { CatchUpGate } from "./catch-up-gate.ts";
 import { SafetyLog } from "./safety-log.ts";
 
 const dirs: string[] = [];
@@ -49,7 +48,7 @@ function legacyRow(created_at: string, extra: Partial<StoredDevice> = {}): Store
 }
 
 describe("one admission order per PC (origin and admit_no)", () => {
-  test.each(["order", "catch-up"] as const)("a new cookie issued during service opt-out retains its real %s", async check => {
+  test("a new cookie issued during service opt-out retains its actual order", async () => {
     const dir = stateDir();
     const pc = PcAccountState.open(dir);
     pc.migrate("acct_1", true);
@@ -62,17 +61,10 @@ describe("one admission order per PC (origin and admit_no)", () => {
     expect(devices.match(browser.token)?.id).toBe(id);
     expect(pc.setServiceStep2Off(false)).toBe(true);
     const reopened = new DeviceStore(dir, null, null, { pc: PcAccountState.open(dir), safety: SafetyLog.open(dir) });
-    if (check === "order") {
-      expect({ olderMemberReachesNewRow: remoteReach(row(dir, older), row(dir, id)),
-        cookieMayRevokeOlderMember: reopened.remoteRevoke(id, older) === "allowed" })
-        .toEqual({ olderMemberReachesNewRow: true, cookieMayRevokeOlderMember: false });
-    } else {
-      const gate = new CatchUpGate(() => pc.binding()?.bind_id ?? null);
-      reopened.attachCatchUp(gate);
-      expect(reopened.catchingUp(id)).toBe(true);
-      gate.wholeRead();
-      expect(reopened.match(browser.token)?.id).toBe(id);
-    }
+    expect({ olderMemberReachesNewRow: remoteReach(row(dir, older), row(dir, id)),
+      cookieMayRevokeOlderMember: reopened.remoteRevoke(id, older) === "allowed" })
+      .toEqual({ olderMemberReachesNewRow: true, cookieMayRevokeOlderMember: false });
+    expect(reopened.match(browser.token)?.id).toBe(id);
   });
 
   test("P21: PC admission order wins when service or journal order disagrees", async () => {

@@ -479,7 +479,9 @@ test.each([
   // the read reached its last page and applied every block: a key paired at the PC needs nothing more of it
   expect(await signIn(now, serverId, mine, [])).toBe("admitted");
   // the hour without a read that commits changes nothing for either
-  now.devices.staleAccountMembers();
+  const clock = new TestClock();
+  now.devices.useClock(clock);
+  clock.advance(60 * 60_000);
   expect(await signIn(now, serverId, mine, [])).toBe("admitted");
   expect(await signIn(now, serverId, device)).toBe("account_unreachable");
   await now.app.context.services.accountMailbox.pull();
