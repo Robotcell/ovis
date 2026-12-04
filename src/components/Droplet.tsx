@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { flickVelocity, onDroplet, type PressSample, type QueuedDroplet } from "../lib/droplet.ts";
 import { useT } from "../lib/i18n.ts";
 import { STATUS_WORD } from "../lib/status.ts";
+import { StatusMark } from "./StatusMark.tsx";
 import { AgentMark } from "./AgentMark.tsx";
 import "./Droplet.css";
 
@@ -185,7 +186,9 @@ export function Droplet({ onOpen }: { onOpen: (machineId: string, paneId: string
           <span className="droplet-title">{current.title}</span>
           <span className="droplet-detail">{detail}</span>
         </span>
-        <span className="droplet-dot" aria-hidden="true" />
+        {current.kind === "blocked" || current.kind === "done"
+          ? <span className="droplet-dot droplet-state" data-status={current.kind} aria-hidden="true"><StatusMark status={current.kind} indicators="classic" /></span>
+          : <span className="droplet-dot" aria-hidden="true" />}
       </button>
       <button type="button" className="droplet-close" aria-label={t("Dismiss")} title={t("Dismiss")} onClick={leave}>
         <X size={16} aria-hidden="true" />

@@ -198,6 +198,19 @@
   background: var(--droplet-tone);
 }
 
+/* a state the lists mark draws that mark here too (StatusMark): the "?" that asks, the check of a finish */
+.droplet-dot.droplet-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 8px;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+  color: var(--droplet-tone);
+}
+
 .droplet[data-kind="blocked"] { --droplet-tone: var(--droplet-blocked); }
 .droplet[data-kind="done"] { --droplet-tone: var(--droplet-done); }
 .droplet[data-kind="ended"] { --droplet-tone: var(--droplet-text-dim); }
