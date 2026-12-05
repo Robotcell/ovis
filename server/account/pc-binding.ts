@@ -9,13 +9,12 @@
  * the one-time migration (T50). Read only while OVIS_ACCOUNT_OPENS_ALL is on.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isIsoTime } from "../../shared/account-records.ts";
+import { isAccountKeyEncoding, isIsoTime } from "../../shared/account-records.ts";
 import { writePrivateState } from "../private-state.ts";
 import { logAccess } from "../connection-diagnostics.ts";
 import { ADMISSION_FILE, type OriginFrom, type OriginHow, type RowOrigin } from "./admission-order.ts";
-import { DEVICE_JOURNAL_FILE } from "./safety-log.ts";
 
 /**
  * Whether the account file of `stateDir` was written by an Ovis that followed its account's signed list (PcDoc.v 2).
@@ -44,6 +43,8 @@ export interface AccountClear {
   readonly reason: ClearReason | "left_on_pc";
   readonly by: string;
   readonly admits?: number;
+  /** Keys that can prove which PC must be added again; never grant access. */
+  readonly former?: readonly { readonly id: string; readonly key: string }[];
   readonly moved?: { readonly from: string; readonly into: string; readonly at: string };
 }
 export interface AccountBinding {
@@ -118,6 +119,7 @@ export function parsePcAccount(value: unknown): (PcDoc & { counterOnly?: true })
   if (binding?.listing_id !== undefined && (binding.pending === true || typeof binding.listing_id !== "string" || !ID.test(binding.listing_id))) return "invalid listing";
   if (binding?.listing_due !== undefined && (binding.service === true || typeof binding.listing_due !== "string" || Number.isNaN(Date.parse(binding.listing_due)))) return "invalid listing wait";
   if (!Array.isArray(doc.clears) || !doc.clears.every((clear) => typeof clear === "object" && clear !== null && typeof clear.bind_id === "string" && ID.test(clear.bind_id) && REASONS.has(clear.reason) && typeof clear.by === "string"
+    && (clear.former === undefined || (Array.isArray(clear.former) && clear.former.every(row => row !== null && typeof row === "object" && typeof row.id === "string" && /^[0-9a-f]{16}$/.test(row.id) && isAccountKeyEncoding(row.key))))
     && (clear.admits === undefined || (Number.isSafeInteger(clear.admits) && clear.admits >= 0))
     && (clear.moved === undefined || (typeof clear.moved === "object" && clear.moved !== null
       && typeof clear.moved.from === "string" && ACCOUNT.test(clear.moved.from)
@@ -175,11 +177,18 @@ const LOCK_WAIT_MS = 500;
 /** The wall clock, whatever a test set `Date.now` to: a lock's age is real time. */
 const wallNow = (): number => performance.timeOrigin + performance.now();
 
-/** A lock as one look at it found it: which file it is (its inode and change time, to the nanosecond) and how old. */
+/**
+ * A lock as one look at it found it: which file it is (its inode, its change time to the nanosecond, and the process it
+ * names) and how old. The process counts too: where change times only move with the kernel's clock tick, a lock deleted
+ * and made again by another writer within one tick can have the inode and change time of the one before.
+ */
 function lockSeen(lock: string): { readonly id: string; readonly age: number } | null {
   try {
-    const stat = statSync(lock, { bigint: true });
-    return { id: `${stat.ino}-${stat.ctimeNs}`, age: wallNow() - Number(stat.mtimeMs) };
+    const stat = bindingFs.statSync(lock, { bigint: true });
+    // a lock that cannot be read names no process, and waits out its age
+    let holder = "";
+    try { holder = /^\d+$/.exec(readFileSync(lock, "utf8").trim())?.[0] ?? ""; } catch { /* named by inode and change time alone */ }
+    return { id: `${stat.ino}-${stat.ctimeNs}-${holder}`, age: wallNow() - Number(stat.mtimeMs) };
   } catch { return null; }
 }
 
@@ -252,8 +261,11 @@ export function withFileLock<T>(path: string, work: () => T): T {
   try { return work(); } finally { if (held) { try { bindingFs.unlinkSync(lock); } catch { /* already gone */ } } }
 }
 
-/** What the lock is made and deleted with and the file read with: one place, so a test can make a lock that will not go and a read that fails. */
-export const bindingFs = { openSync, unlinkSync, readFileSync };
+/**
+ * What the lock is made, looked at and deleted with and the file read with: one place, so a test can make a lock that
+ * will not go, a lock made again that looks like the one before, and a read that fails.
+ */
+export const bindingFs = { openSync, statSync, unlinkSync, readFileSync };
 
 /**
  * The document a file holds now; null only when there is no file. A file that is there and cannot be read, or does
@@ -392,7 +404,6 @@ export class PcAccountState {
     let text: string;
     try { text = readFileSync(state.path, "utf8"); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") state.problem = `Cannot read ${state.path} (${(error as NodeJS.ErrnoException).code ?? String(error)})`;
-      else if (existsSync(join(stateDir, DEVICE_JOURNAL_FILE))) state.problem = `${state.path} is missing beside the device journal`;
       else state.fresh = true;
       return state;
     }
@@ -652,11 +663,11 @@ export class PcAccountState {
   }
 
   /** The PC leaves its account: only for one of the named reasons. The clear is kept, and the file stays. */
-  clear(reason: ClearReason, by: string): boolean {
+  clear(reason: ClearReason, by: string, former?: AccountClear["former"]): boolean {
     const binding = this.doc.binding;
     // a PC already strict writes nothing: what it was told to clear waits for its repair, and it serves nobody meanwhile
     if (binding === null || this.problem !== null) return false;
-    this.write({ ...this.doc, binding: null, clears: [...this.doc.clears, { bind_id: binding.bind_id, reason, by, admits: this.doc.next_admit }], gen: this.doc.gen + 1 });
+    this.write({ ...this.doc, binding: null, clears: [...this.doc.clears, { bind_id: binding.bind_id, reason, by, admits: this.doc.next_admit, ...(former?.length ? { former } : {}) }], gen: this.doc.gen + 1 });
     logAccess({ event: "account.binding.cleared", reason });
     return true;
   }
